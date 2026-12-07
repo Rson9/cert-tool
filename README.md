@@ -70,6 +70,21 @@ make build          # or: make release  (all platforms, into dist/)
 sudo make install
 ```
 
+### Project layout
+
+```text
+cmd/cert/            CLI entry point (dispatch and privilege escalation)
+internal/command/    subcommands: add / apply / renew / uninstall / …
+internal/acme/       ACME engine (lego) and DNS-01 providers
+internal/site/       site provisioning and certificate paths
+internal/nginx/      nginx templates, validation and `nginx -T` inspection
+internal/config/     global configuration
+internal/state/      installation snapshot used by uninstall
+internal/sysutil/    privileged files/processes, services, packages
+internal/ui/         terminal styling
+internal/buildinfo/  build-time version (injected with -ldflags)
+```
+
 ## 🏁 Quick start
 
 Two commands:

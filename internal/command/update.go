@@ -1,4 +1,4 @@
-package main
+package command
 
 import (
 	"encoding/json"
@@ -12,6 +12,10 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/Rson9/cert-tool/internal/buildinfo"
+	"github.com/Rson9/cert-tool/internal/sysutil"
+	"github.com/Rson9/cert-tool/internal/ui"
 )
 
 // ==========================================
@@ -40,12 +44,12 @@ func httpClient() *http.Client {
 	return &http.Client{Timeout: 30 * time.Second}
 }
 
-// handleUpdate updates the cert binary to the latest release.
+// HandleUpdate updates the cert binary to the latest release.
 //
 //	cert update            update to the latest release
 //	cert update --check    only check, do not change anything
 //	cert update --force    re-download even when already up to date
-func handleUpdate(args []string) {
+func HandleUpdate(args []string) {
 	checkOnly := false
 	force := false
 	for _, arg := range args {
@@ -57,27 +61,27 @@ func handleUpdate(args []string) {
 		}
 	}
 
-	fmt.Printf("Current version: %s\n", cyan(version))
+	fmt.Printf("Current version: %s\n", ui.Cyan(buildinfo.Version))
 
 	// 1. Determine the latest release (best effort — blind download fallback
 	// keeps mirrors without an API working).
 	latestTag := latestReleaseTag()
 	if latestTag != "" {
-		fmt.Printf("Latest release:  %s\n", cyan(latestTag))
+		fmt.Printf("Latest release:  %s\n", ui.Cyan(latestTag))
 	}
 
-	if !force && latestTag != "" && !isNewerVersion(latestTag, version) {
-		fmt.Println(green("✅ Already up to date."))
+	if !force && latestTag != "" && !isNewerVersion(latestTag, buildinfo.Version) {
+		fmt.Println(ui.Green("✅ Already up to date."))
 		return
 	}
 
 	if checkOnly {
 		if latestTag == "" {
-			fmt.Printf("%s could not determine the latest version (no release API reachable; set CERT_TOOL_BASE_URL for mirrors)\n", red("Error:"))
+			fmt.Printf("%s could not determine the latest version (no release API reachable; set CERT_TOOL_BASE_URL for mirrors)\n", ui.Red("Error:"))
 			fmt.Println("Hint: plain 'cert update' also works without an API — it downloads and compares instead.")
 			os.Exit(1)
 		}
-		fmt.Printf("%s update available: %s -> %s (run: cert update)\n", yellow("⬆"), version, latestTag)
+		fmt.Printf("%s update available: %s -> %s (run: cert update)\n", ui.Yellow("⬆"), buildinfo.Version, latestTag)
 		return
 	}
 
@@ -89,18 +93,18 @@ func handleUpdate(args []string) {
 	} else {
 		url = fmt.Sprintf("%s/latest/download/%s", releaseBaseURL(), asset)
 	}
-	fmt.Printf("Downloading %s...\n", cyan(url))
+	fmt.Printf("Downloading %s...\n", ui.Cyan(url))
 
 	tmpDir, err := os.MkdirTemp("", "cert-update-*")
 	if err != nil {
-		fmt.Printf("%s %v\n", red("Error:"), err)
+		fmt.Printf("%s %v\n", ui.Red("Error:"), err)
 		os.Exit(1)
 	}
 	defer os.RemoveAll(tmpDir)
 
 	binaryPath := filepath.Join(tmpDir, asset)
 	if err := downloadFile(url, binaryPath); err != nil {
-		fmt.Printf("%s download failed: %v\n", red("Error:"), err)
+		fmt.Printf("%s download failed: %v\n", ui.Red("Error:"), err)
 		os.Exit(1)
 	}
 
@@ -110,21 +114,21 @@ func handleUpdate(args []string) {
 	// 4. Smoke test the downloaded binary before replacing the running one.
 	out, err := runBinary(binaryPath, "version")
 	if err != nil {
-		fmt.Printf("%s the downloaded binary does not run on this platform: %v\n", red("Error:"), err)
+		fmt.Printf("%s the downloaded binary does not run on this platform: %v\n", ui.Red("Error:"), err)
 		os.Exit(1)
 	}
 	newVersion := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(out), "cert "))
-	fmt.Printf("Downloaded: %s\n", cyan(newVersion))
+	fmt.Printf("Downloaded: %s\n", ui.Cyan(newVersion))
 
 	// 5. Replace the running binary atomically.
-	target := certBinaryPath()
+	target := sysutil.BinaryPath()
 	if err := replaceBinary(binaryPath, target); err != nil {
-		fmt.Printf("%s could not replace %s: %v\n", red("Error:"), target, err)
+		fmt.Printf("%s could not replace %s: %v\n", ui.Red("Error:"), target, err)
 		os.Exit(1)
 	}
 
 	fmt.Println()
-	fmt.Printf("%s cert updated: %s -> %s (%s)\n", green(bold("✅")), version, newVersion, target)
+	fmt.Printf("%s cert updated: %s -> %s (%s)\n", ui.Green(ui.Bold("✅")), buildinfo.Version, newVersion, target)
 }
 
 // latestReleaseTag resolves the newest release tag, trying the GitHub API
@@ -133,7 +137,7 @@ func latestReleaseTag() string {
 	if strings.Contains(releaseBaseURL(), "github.com") {
 		req, err := http.NewRequest(http.MethodGet, "https://api.github.com/repos/"+releaseRepo()+"/releases/latest", nil)
 		if err == nil {
-			req.Header.Set("User-Agent", "cert-tool/"+version)
+			req.Header.Set("User-Agent", "cert-tool/"+buildinfo.Version)
 			resp, err := httpClient().Do(req)
 			if err == nil {
 				defer resp.Body.Close()
@@ -199,7 +203,7 @@ func verifyChecksum(binaryPath, asset, assetURL string) {
 	sumArgs := []string{"sha256sum"}
 	if _, err := exec.LookPath("sha256sum"); err != nil {
 		if _, err := exec.LookPath("shasum"); err != nil {
-			fmt.Printf("%s no sha256 tool available, skipping checksum verification\n", yellow("Note:"))
+			fmt.Printf("%s no sha256 tool available, skipping checksum verification\n", ui.Yellow("Note:"))
 			return
 		}
 		sumArgs = []string{"shasum", "-a", "256"}
@@ -208,7 +212,7 @@ func verifyChecksum(binaryPath, asset, assetURL string) {
 	sumsURL := strings.TrimSuffix(assetURL, asset) + "checksums.txt"
 	sumsPath := binaryPath + ".sums"
 	if err := downloadFile(sumsURL, sumsPath); err != nil {
-		fmt.Printf("%s checksums.txt not published, skipping verification\n", yellow("Note:"))
+		fmt.Printf("%s checksums.txt not published, skipping verification\n", ui.Yellow("Note:"))
 		return
 	}
 
@@ -223,21 +227,21 @@ func verifyChecksum(binaryPath, asset, assetURL string) {
 		}
 	}
 	if expected == "" {
-		fmt.Printf("%s no checksum entry for %s, skipping verification\n", yellow("Note:"), asset)
+		fmt.Printf("%s no checksum entry for %s, skipping verification\n", ui.Yellow("Note:"), asset)
 		return
 	}
 
 	out, err := runBinary(sumArgs[0], append(sumArgs[1:], binaryPath)...)
 	if err != nil {
-		fmt.Printf("%s could not compute checksum, skipping verification\n", yellow("Note:"))
+		fmt.Printf("%s could not compute checksum, skipping verification\n", ui.Yellow("Note:"))
 		return
 	}
 	fields := strings.Fields(out)
 	if len(fields) == 0 || fields[0] != expected {
-		fmt.Printf("%s checksum mismatch for %s\n  expected: %s\n  actual:   %s\n", red("Error:"), asset, expected, fields[0])
+		fmt.Printf("%s checksum mismatch for %s\n  expected: %s\n  actual:   %s\n", ui.Red("Error:"), asset, expected, fields[0])
 		os.Exit(1)
 	}
-	fmt.Println(green("Checksum verified"))
+	fmt.Println(ui.Green("Checksum verified"))
 }
 
 // replaceBinary atomically replaces the running binary with newPath.
@@ -250,14 +254,14 @@ func replaceBinary(newPath, targetPath string) error {
 	if err != nil {
 		return err
 	}
-	if err := writePrivilegedFile(staging, data, 0755); err != nil {
+	if err := sysutil.WritePrivilegedFile(staging, data, 0755); err != nil {
 		return err
 	}
 	if err := os.Rename(staging, targetPath); err == nil {
 		return nil
 	}
-	if err := runPrivileged("mv", staging, targetPath); err != nil {
-		_ = removePrivilegedFile(staging)
+	if err := sysutil.RunPrivileged("mv", staging, targetPath); err != nil {
+		_ = sysutil.RemovePrivilegedFile(staging)
 		return err
 	}
 	return nil

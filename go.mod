@@ -1,4 +1,4 @@
-module cert-tool
+module github.com/Rson9/cert-tool
 
 go 1.25.3
 

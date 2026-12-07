@@ -1,4 +1,4 @@
-package main
+package command
 
 import (
 	"bufio"
@@ -6,6 +6,14 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/Rson9/cert-tool/internal/acme"
+	"github.com/Rson9/cert-tool/internal/config"
+	"github.com/Rson9/cert-tool/internal/nginx"
+	"github.com/Rson9/cert-tool/internal/site"
+	"github.com/Rson9/cert-tool/internal/state"
+	"github.com/Rson9/cert-tool/internal/sysutil"
+	"github.com/Rson9/cert-tool/internal/ui"
 )
 
 // ==========================================
@@ -43,10 +51,10 @@ func createdDirUnremovableReason(dir, disabledDir string) string {
 
 // uninstallPlan lists every action uninstall would take.
 type uninstallPlan struct {
-	restore        []movedPath // move back
-	removeConfs    []string    // nginx configs owned by the tool
-	removeDomains  []string    // certificates owned by the tool
-	removePaths    []string    // files/directories owned by the tool
+	restore        []state.MovedPath // move back
+	removeConfs    []string          // nginx configs owned by the tool
+	removeDomains  []string          // certificates owned by the tool
+	removePaths    []string          // files/directories owned by the tool
 	stopNginx      bool
 	disableNginx   bool
 	removePackages []string
@@ -55,7 +63,7 @@ type uninstallPlan struct {
 }
 
 // buildUninstallPlan computes what uninstall would do — without touching anything.
-func buildUninstallPlan(cfg *Config, state *installState, keepSites, keepPackages bool) *uninstallPlan {
+func buildUninstallPlan(cfg *config.Config, state *state.InstallState, keepSites, keepPackages bool) *uninstallPlan {
 	plan := &uninstallPlan{}
 
 	// 1. Move pre-existing files back to their original locations.
@@ -77,16 +85,16 @@ func buildUninstallPlan(cfg *Config, state *installState, keepSites, keepPackage
 				continue
 			}
 			path := filepath.Join(cfg.NginxConfDir, entry.Name())
-			isShared := entry.Name() == challengeConfName ||
-				(entry.Name() == mapConfName && !keepSites) // sites kept = keep the map they depend on
-			if entry.Name() == mapConfName && keepSites {
+			isShared := entry.Name() == config.ChallengeConfName ||
+				(entry.Name() == config.MapConfName && !keepSites) // sites kept = keep the map they depend on
+			if entry.Name() == config.MapConfName && keepSites {
 				continue
 			}
 			if isShared {
 				plan.removeConfs = append(plan.removeConfs, path)
 				continue
 			}
-			if data, err := os.ReadFile(path); err == nil && strings.Contains(string(data), managedMarker) {
+			if data, err := os.ReadFile(path); err == nil && strings.Contains(string(data), nginx.ManagedMarker) {
 				if keepSites {
 					continue
 				}
@@ -103,7 +111,7 @@ func buildUninstallPlan(cfg *Config, state *installState, keepSites, keepPackage
 					continue
 				}
 				domain := strings.TrimSuffix(entry.Name(), ".meta.json")
-				if meta := loadCertMeta(cfg.CertDir, domain); meta != nil {
+				if meta := acme.LoadCertMeta(cfg.CertDir, domain); meta != nil {
 					plan.removeDomains = append(plan.removeDomains, meta.Domain)
 				}
 			}
@@ -111,7 +119,7 @@ func buildUninstallPlan(cfg *Config, state *installState, keepSites, keepPackage
 	}
 
 	// 4. Tool-owned files and directories (only those that actually exist).
-	for _, path := range []string{renewalCronPath, renewalLogPath, globalConfigPath} {
+	for _, path := range []string{renewalCronPath, renewalLogPath, config.GlobalConfigPath} {
 		addIfExists(&plan.removePaths, path)
 	}
 	for _, dir := range state.DirsCreated {
@@ -122,7 +130,7 @@ func buildUninstallPlan(cfg *Config, state *installState, keepSites, keepPackage
 		addIfExists(&plan.removePaths, dir)
 	}
 	if keepSites {
-		addIfExists(&plan.removePaths, defaultAccountDir)
+		addIfExists(&plan.removePaths, acme.DefaultAccountDir)
 	}
 
 	// 5. Service state (only what installation changed).
@@ -142,7 +150,7 @@ func buildUninstallPlan(cfg *Config, state *installState, keepSites, keepPackage
 	if _, err := os.Stat("/usr/local/bin/cert"); err == nil {
 		plan.removeBinaries = append(plan.removeBinaries, "/usr/local/bin/cert")
 	}
-	if self := certBinaryPath(); self != "/usr/local/bin/cert" {
+	if self := sysutil.BinaryPath(); self != "/usr/local/bin/cert" {
 		plan.removeBinaries = append(plan.removeBinaries, self)
 	}
 
@@ -155,7 +163,7 @@ func buildUninstallPlan(cfg *Config, state *installState, keepSites, keepPackage
 		plan.warnings = append(plan.warnings,
 			"removing certificates takes the corresponding sites offline until you configure new certificates")
 	}
-	if _, err := os.Stat(defaultAccountDir); err == nil {
+	if _, err := os.Stat(acme.DefaultAccountDir); err == nil {
 		plan.warnings = append(plan.warnings,
 			"the ACME account key in /etc/cert-tool/account will be deleted (back it up first to keep your account)")
 	}
@@ -163,44 +171,44 @@ func buildUninstallPlan(cfg *Config, state *installState, keepSites, keepPackage
 	return plan
 }
 
-func (p *uninstallPlan) empty() bool {
+func (p *uninstallPlan) Empty() bool {
 	return len(p.restore) == 0 && len(p.removeConfs) == 0 && len(p.removeDomains) == 0 &&
 		len(p.removePaths) == 0 && len(p.removePackages) == 0 && len(p.removeBinaries) == 0 &&
 		!p.stopNginx && !p.disableNginx
 }
 
-func (p *uninstallPlan) print() {
+func (p *uninstallPlan) Print() {
 	for _, moved := range p.restore {
-		fmt.Printf("  %s %-18s %s -> %s\n", cyan("restore"), "", moved.To, moved.From)
+		fmt.Printf("  %s %-18s %s -> %s\n", ui.Cyan("restore"), "", moved.To, moved.From)
 	}
 	for _, conf := range p.removeConfs {
-		fmt.Printf("  %s %s\n", red("remove"), conf)
+		fmt.Printf("  %s %s\n", ui.Red("remove"), conf)
 	}
 	for _, domain := range p.removeDomains {
-		fmt.Printf("  %s certificate for %s\n", red("remove"), domain)
+		fmt.Printf("  %s certificate for %s\n", ui.Red("remove"), domain)
 	}
 	for _, path := range p.removePaths {
-		fmt.Printf("  %s %s\n", red("remove"), path)
+		fmt.Printf("  %s %s\n", ui.Red("remove"), path)
 	}
 	if p.stopNginx {
-		fmt.Printf("  %s nginx (it was not running before installation)\n", red("stop"))
+		fmt.Printf("  %s nginx (it was not running before installation)\n", ui.Red("stop"))
 	}
 	if p.disableNginx {
-		fmt.Printf("  %s nginx (it was not enabled at boot before installation)\n", red("disable"))
+		fmt.Printf("  %s nginx (it was not enabled at boot before installation)\n", ui.Red("disable"))
 	}
 	for _, pkg := range p.removePackages {
-		fmt.Printf("  %s package %s (installed by 'cert init', absent before)\n", red("remove"), pkg)
+		fmt.Printf("  %s package %s (installed by 'cert init', absent before)\n", ui.Red("remove"), pkg)
 	}
 	for _, bin := range p.removeBinaries {
-		fmt.Printf("  %s %s\n", red("remove"), bin)
+		fmt.Printf("  %s %s\n", ui.Red("remove"), bin)
 	}
 	for _, warning := range p.warnings {
-		fmt.Printf("  %s %s\n", yellow("!"), warning)
+		fmt.Printf("  %s %s\n", ui.Yellow("!"), warning)
 	}
 }
 
-// handleUninstall restores the server to its pre-installation state.
-func handleUninstall(args []string, cfg *Config) {
+// HandleUninstall restores the server to its pre-installation state.
+func HandleUninstall(args []string, cfg *config.Config) {
 	yes := false
 	dryRun := false
 	keepSites := false
@@ -219,22 +227,22 @@ func handleUninstall(args []string, cfg *Config) {
 		}
 	}
 
-	state := loadState()
+	state := state.LoadState()
 	plan := buildUninstallPlan(cfg, state, keepSites, keepPackages)
 
-	fmt.Println(yellow(bold("Uninstall plan (restores the pre-installation state):")))
+	fmt.Println(ui.Yellow(ui.Bold("Uninstall plan (restores the pre-installation state):")))
 	fmt.Println()
-	plan.print()
+	plan.Print()
 	fmt.Println()
 
-	if plan.empty() {
-		fmt.Println(green("✅ Nothing to do — this server has no cert-tool installation state."))
+	if plan.Empty() {
+		fmt.Println(ui.Green("✅ Nothing to do — this server has no cert-tool installation state."))
 		removeBinariesOnly(plan)
 		return
 	}
 
 	if dryRun {
-		fmt.Println(yellow("Dry run — nothing was changed."))
+		fmt.Println(ui.Yellow("Dry run — nothing was changed."))
 		return
 	}
 
@@ -252,62 +260,62 @@ func handleUninstall(args []string, cfg *Config) {
 
 	// 1. Remove tool-owned nginx configs.
 	for _, conf := range plan.removeConfs {
-		if err := removePrivilegedFile(conf); err != nil {
+		if err := sysutil.RemovePrivilegedFile(conf); err != nil {
 			failures++
-			fmt.Printf("   %s %s: %v\n", red("✗"), conf, err)
+			fmt.Printf("   %s %s: %v\n", ui.Red("✗"), conf, err)
 		}
 	}
 
 	// 2. Remove issued certificates.
 	for _, domain := range plan.removeDomains {
-		certPath, keyPath := certFilePaths(cfg.CertDir, domain)
-		_ = removePrivilegedFile(certPath)
-		_ = removePrivilegedFile(keyPath)
-		_ = removePrivilegedFile(metaPath(cfg.CertDir, domain))
-		fmt.Printf("   %s certificate for %s\n", green("✓"), domain)
+		certPath, keyPath := site.CertFilePaths(cfg.CertDir, domain)
+		_ = sysutil.RemovePrivilegedFile(certPath)
+		_ = sysutil.RemovePrivilegedFile(keyPath)
+		_ = sysutil.RemovePrivilegedFile(acme.MetaPath(cfg.CertDir, domain))
+		fmt.Printf("   %s certificate for %s\n", ui.Green("✓"), domain)
 	}
 
 	// 3. Move pre-existing files back.
 	for _, moved := range plan.restore {
-		if err := runPrivileged("mv", moved.To, moved.From); err != nil {
+		if err := sysutil.RunPrivileged("mv", moved.To, moved.From); err != nil {
 			failures++
-			fmt.Printf("   %s restore %s: %v\n", red("✗"), moved.From, err)
+			fmt.Printf("   %s restore %s: %v\n", ui.Red("✗"), moved.From, err)
 		} else {
-			fmt.Printf("   %s restored %s\n", green("✓"), moved.From)
+			fmt.Printf("   %s restored %s\n", ui.Green("✓"), moved.From)
 		}
 	}
 
 	// 4. Remove tool-owned files and directories.
 	for _, path := range plan.removePaths {
-		if err := runPrivileged("rm", "-rf", path); err != nil {
+		if err := sysutil.RunPrivileged("rm", "-rf", path); err != nil {
 			failures++
-			fmt.Printf("   %s %s: %v\n", red("✗"), path, err)
+			fmt.Printf("   %s %s: %v\n", ui.Red("✗"), path, err)
 		}
 	}
 
 	// 5. Restore service state.
 	if plan.stopNginx {
-		stopService("nginx")
+		sysutil.StopService("nginx")
 	}
 	if plan.disableNginx {
-		disableService("nginx")
+		sysutil.DisableService("nginx")
 	}
 
 	// 6. Remove packages that installation added.
 	if len(plan.removePackages) > 0 {
-		if pm := detectPackageManager(); pm != nil && len(pm.RemoveCmd) > 0 {
+		if pm := sysutil.DetectPackageManager(); pm != nil && len(pm.RemoveCmd) > 0 {
 			fmt.Printf("   removing packages: %s... ", strings.Join(plan.removePackages, ", "))
-			if err := runPrivileged(pm.RemoveCmd[0], append(append([]string{}, pm.RemoveCmd[1:]...), plan.removePackages...)...); err != nil {
-				fmt.Printf("%s %v\n", yellow("warning:"), err)
+			if err := sysutil.RunPrivileged(pm.RemoveCmd[0], append(append([]string{}, pm.RemoveCmd[1:]...), plan.removePackages...)...); err != nil {
+				fmt.Printf("%s %v\n", ui.Yellow("warning:"), err)
 			} else {
-				fmt.Println(green("done"))
+				fmt.Println(ui.Green("done"))
 			}
 		}
 	}
 
 	// 7. Reload nginx if it is still installed and running.
 	if !plan.stopNginx && len(plan.removePackages) == 0 {
-		_ = reloadNginx()
+		_ = sysutil.ReloadNginx()
 	}
 
 	// 8. Remove the binaries (last: we are running from one of them).
@@ -315,18 +323,18 @@ func handleUninstall(args []string, cfg *Config) {
 
 	fmt.Println()
 	if failures > 0 {
-		fmt.Printf("%s uninstall finished with %d failure(s) — please check the output above\n", red(bold("❌")), failures)
+		fmt.Printf("%s uninstall finished with %d failure(s) — please check the output above\n", ui.Red(ui.Bold("❌")), failures)
 		os.Exit(1)
 	}
-	fmt.Println(green(bold("✅ Uninstalled. The server is back to its pre-installation state.")))
+	fmt.Println(ui.Green(ui.Bold("✅ Uninstalled. The server is back to its pre-installation state.")))
 }
 
 // removeBinariesOnly deletes the installed binary (and the running one).
 func removeBinariesOnly(plan *uninstallPlan) {
 	for _, bin := range plan.removeBinaries {
-		_ = removePrivilegedFile(bin)
+		_ = sysutil.RemovePrivilegedFile(bin)
 	}
 	if len(plan.removeBinaries) > 0 {
-		fmt.Printf("   %s removed %s\n", green("✓"), strings.Join(plan.removeBinaries, ", "))
+		fmt.Printf("   %s removed %s\n", ui.Green("✓"), strings.Join(plan.removeBinaries, ", "))
 	}
 }

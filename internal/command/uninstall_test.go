@@ -1,40 +1,20 @@
-package main
+package command
 
 import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/Rson9/cert-tool/internal/acme"
+	"github.com/Rson9/cert-tool/internal/config"
+	"github.com/Rson9/cert-tool/internal/state"
 )
-
-func TestStateRoundtrip(t *testing.T) {
-	dir := t.TempDir()
-	t.Setenv("CERT_CONFIG", filepath.Join(dir, "config.json"))
-
-	state := loadState()
-	state.recordDirCreated("/tmp/does-not-exist-yet")
-	state.recordMoved("/etc/nginx/conf.d/default.conf", "/etc/nginx/conf.d/default.conf.bak")
-	state.recordMoved("/etc/nginx/conf.d/default.conf", "/etc/nginx/conf.d/default.conf.bak") // idempotent
-	if err := state.save(); err != nil {
-		t.Fatal(err)
-	}
-
-	reloaded := loadState()
-	if len(reloaded.DirsCreated) != 1 {
-		t.Errorf("DirsCreated = %v, want 1 entry", reloaded.DirsCreated)
-	}
-	if len(reloaded.MovedPaths) != 1 {
-		t.Errorf("MovedPaths = %v, want exactly 1 entry (duplicate must be ignored)", reloaded.MovedPaths)
-	}
-	if reloaded.MovedPaths[0].From != "/etc/nginx/conf.d/default.conf" {
-		t.Errorf("MovedPaths[0] = %+v", reloaded.MovedPaths[0])
-	}
-}
 
 func TestBuildUninstallPlan(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("CERT_CONFIG", filepath.Join(dir, "config.json"))
 
-	cfg := &Config{
+	cfg := &config.Config{
 		CertDir:      filepath.Join(dir, "ssl"),
 		NginxConfDir: filepath.Join(dir, "conf.d"),
 		WebrootDir:   filepath.Join(dir, "webroot"),
@@ -47,12 +27,12 @@ func TestBuildUninstallPlan(t *testing.T) {
 	mustMkdir(t, cfg.WebrootDir) // recorded as created during installation
 	writeConf(t, cfg.NginxConfDir, "api.example.com.conf", "# Managed by cert-tool\nserver { server_name api.example.com; }\n")
 	writeConf(t, cfg.NginxConfDir, "foreign.conf", "# someone else's config\nserver { server_name x.example.org; }\n")
-	writeConf(t, cfg.NginxConfDir, challengeConfName, "server {}\n")
-	writeConf(t, cfg.NginxConfDir, mapConfName, "map $http_upgrade $x {}\n")
+	writeConf(t, cfg.NginxConfDir, config.ChallengeConfName, "server {}\n")
+	writeConf(t, cfg.NginxConfDir, config.MapConfName, "map $http_upgrade $x {}\n")
 
 	// One issued certificate (identified by its metadata).
-	meta := &certMeta{Domain: "api.example.com"}
-	if err := saveCertMeta(cfg.CertDir, meta); err != nil {
+	meta := &acme.CertMeta{Domain: "api.example.com"}
+	if err := acme.SaveCertMeta(cfg.CertDir, meta); err != nil {
 		t.Fatal(err)
 	}
 
@@ -61,11 +41,11 @@ func TestBuildUninstallPlan(t *testing.T) {
 	to := filepath.Join(dir, "default.conf.bak")
 	writeConf(t, dir, "default.conf.bak", "# distro default\n")
 
-	state := &installState{
+	state := &state.InstallState{
 		PackagesInstalled: []string{"nginx", "cron"},
 		NginxStartedByUs:  true,
 		NginxEnabledByUs:  true,
-		MovedPaths:        []movedPath{{From: from, To: to}},
+		MovedPaths:        []state.MovedPath{{From: from, To: to}},
 		DirsCreated:       []string{cfg.WebrootDir},
 	}
 
@@ -74,8 +54,8 @@ func TestBuildUninstallPlan(t *testing.T) {
 	// Managed confs are removed, the foreign one is never touched.
 	if !containsAll(plan.removeConfs,
 		filepath.Join(cfg.NginxConfDir, "api.example.com.conf"),
-		filepath.Join(cfg.NginxConfDir, challengeConfName),
-		filepath.Join(cfg.NginxConfDir, mapConfName)) {
+		filepath.Join(cfg.NginxConfDir, config.ChallengeConfName),
+		filepath.Join(cfg.NginxConfDir, config.MapConfName)) {
 		t.Errorf("removeConfs = %v", plan.removeConfs)
 	}
 	for _, conf := range plan.removeConfs {
@@ -100,7 +80,7 @@ func TestBuildUninstallPlan(t *testing.T) {
 		t.Errorf("removePaths = %v, want the recorded created dir", plan.removePaths)
 	}
 	for _, path := range plan.removePaths {
-		if path == renewalCronPath || path == globalConfigPath {
+		if path == renewalCronPath || path == config.GlobalConfigPath {
 			t.Errorf("non-existing path must not be planned for removal: %s", path)
 		}
 	}
@@ -114,7 +94,7 @@ func TestBuildUninstallPlan(t *testing.T) {
 		t.Errorf("keep-packages: removePackages = %v, want none", keepPlan.removePackages)
 	}
 	for _, conf := range keepPlan.removeConfs {
-		if filepath.Base(conf) == mapConfName {
+		if filepath.Base(conf) == config.MapConfName {
 			t.Error("keep-sites: the upgrade map must be kept (kept sites depend on it)")
 		}
 	}
@@ -123,11 +103,11 @@ func TestBuildUninstallPlan(t *testing.T) {
 func TestUninstallPlanNothingToDo(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("CERT_CONFIG", filepath.Join(dir, "config.json"))
-	cfg := &Config{CertDir: filepath.Join(dir, "ssl"), NginxConfDir: filepath.Join(dir, "conf.d")}
+	cfg := &config.Config{CertDir: filepath.Join(dir, "ssl"), NginxConfDir: filepath.Join(dir, "conf.d")}
 	mustMkdir(t, cfg.CertDir)
 	mustMkdir(t, cfg.NginxConfDir)
 
-	plan := buildUninstallPlan(cfg, &installState{}, false, false)
+	plan := buildUninstallPlan(cfg, &state.InstallState{}, false, false)
 	// Only tool-owned paths are listed; the "nothing to do" short circuit is
 	// triggered by the caller for an empty state.
 	if plan.stopNginx || plan.disableNginx || len(plan.removeDomains) > 0 || len(plan.removeConfs) > 0 {

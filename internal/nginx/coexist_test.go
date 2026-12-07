@@ -1,4 +1,4 @@
-package main
+package nginx
 
 import (
 	"strings"
@@ -73,11 +73,11 @@ server {
     server_name _;
 }
 `
-	if hasDefaultServerOnPort80(ownOnly, "/etc/nginx/conf.d/00-acme-challenge.conf") {
+	if HasDefaultServerOnPort80(ownOnly, "/etc/nginx/conf.d/00-acme-challenge.conf") {
 		t.Error("our own challenge conf must not count as a conflict")
 	}
 	// The user's custom default_server holds default_server → conflict.
-	if !hasDefaultServerOnPort80(nginxDumpSample, "/etc/nginx/other.conf") {
+	if !HasDefaultServerOnPort80(nginxDumpSample, "/etc/nginx/other.conf") {
 		t.Error("an existing default_server on port 80 must be detected")
 	}
 
@@ -88,7 +88,7 @@ server {
     server_name blog.example.com;
 }
 `
-	if hasDefaultServerOnPort80(dump, "/etc/nginx/conf.d/00-acme-challenge.conf") {
+	if HasDefaultServerOnPort80(dump, "/etc/nginx/conf.d/00-acme-challenge.conf") {
 		t.Error("plain listen 80 without default_server is not a conflict")
 	}
 	// default_server on a different port is fine.
@@ -98,46 +98,46 @@ server {
     server_name x.example.com;
 }
 `
-	if hasDefaultServerOnPort80(dump2, "") {
+	if HasDefaultServerOnPort80(dump2, "") {
 		t.Error("default_server on another port must not conflict")
 	}
 }
 
 func TestFindServerNameConflict(t *testing.T) {
 	// Foreign block serves blog.example.com → conflict.
-	if got := findServerNameConflict(nginxDumpSample, "blog.example.com", ""); got != "/etc/nginx/conf.d/user-blog.conf" {
+	if got := FindServerNameConflict(nginxDumpSample, "blog.example.com", ""); got != "/etc/nginx/conf.d/user-blog.conf" {
 		t.Errorf("conflict for blog.example.com = %q", got)
 	}
 	// Wildcard match in a foreign block.
-	if got := findServerNameConflict(nginxDumpSample, "x.blog.example.com", ""); got != "/etc/nginx/conf.d/user-blog.conf" {
+	if got := FindServerNameConflict(nginxDumpSample, "x.blog.example.com", ""); got != "/etc/nginx/conf.d/user-blog.conf" {
 		t.Errorf("wildcard conflict = %q", got)
 	}
 	// Our own managed block is never a conflict.
-	if got := findServerNameConflict(nginxDumpSample, "api.example.com", "/etc/nginx/conf.d/other.conf"); got != "" {
+	if got := FindServerNameConflict(nginxDumpSample, "api.example.com", "/etc/nginx/conf.d/other.conf"); got != "" {
 		t.Errorf("managed conf must be ignored, got %q", got)
 	}
 	// Unknown domain → no conflict.
-	if got := findServerNameConflict(nginxDumpSample, "fresh.example.com", ""); got != "" {
+	if got := FindServerNameConflict(nginxDumpSample, "fresh.example.com", ""); got != "" {
 		t.Errorf("unexpected conflict %q", got)
 	}
 	// server_name _ is a placeholder, never a conflict.
-	if got := findServerNameConflict(nginxDumpSample, "_.example.com", ""); got == "/etc/nginx/conf.d/user-default.conf" {
+	if got := FindServerNameConflict(nginxDumpSample, "_.example.com", ""); got == "/etc/nginx/conf.d/user-default.conf" {
 		t.Errorf("'_' must never match, got %q", got)
 	}
 }
 
 func TestConfDirIsIncluded(t *testing.T) {
-	if !confDirIsIncluded(nginxDumpSample, "/etc/nginx/conf.d/00-acme-challenge.conf") {
+	if !ConfDirIsIncluded(nginxDumpSample, "/etc/nginx/conf.d/00-acme-challenge.conf") {
 		t.Error("loaded config must be detected")
 	}
-	if confDirIsIncluded(nginxDumpSample, "/etc/nginx/other/00-acme-challenge.conf") {
+	if ConfDirIsIncluded(nginxDumpSample, "/etc/nginx/other/00-acme-challenge.conf") {
 		t.Error("non-loaded path must not match")
 	}
 }
 
 func TestChallengeTemplateRendering(t *testing.T) {
 	render := func(data ChallengeConfig) string {
-		tmpl, err := template.New("challenge").Parse(challengeTemplate)
+		tmpl, err := template.New("challenge").Parse(ChallengeTemplate)
 		if err != nil {
 			t.Fatal(err)
 		}

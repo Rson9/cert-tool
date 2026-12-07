@@ -1,4 +1,4 @@
-package main
+package acme
 
 import (
 	"bufio"
@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Rson9/cert-tool/internal/ui"
 	"github.com/go-acme/lego/v4/challenge"
 	"github.com/go-acme/lego/v4/challenge/dns01"
 	"github.com/go-acme/lego/v4/providers/dns/alidns"
@@ -18,16 +19,16 @@ import (
 	"github.com/go-acme/lego/v4/providers/dns/tencentcloud"
 )
 
-// dnsProviderInfo describes one supported DNS-01 provider.
-type dnsProviderInfo struct {
+// DNSProviderInfo describes one supported DNS-01 provider.
+type DNSProviderInfo struct {
 	New         func() (challenge.Provider, error)
 	Description string
 	Credentials string // environment variables the provider reads
 }
 
-// dnsProviders maps the name used on the CLI / in the manifest to a lego DNS
+// DNSProviders maps the name used on the CLI / in the manifest to a lego DNS
 // provider. Credentials are always passed through environment variables.
-var dnsProviders = map[string]dnsProviderInfo{
+var DNSProviders = map[string]DNSProviderInfo{
 	"cloudflare": {
 		New:         providerFactory(cloudflare.NewDNSProvider),
 		Description: "Cloudflare DNS",
@@ -76,22 +77,22 @@ func providerFactory[T challenge.Provider](construct func() (T, error)) func() (
 	}
 }
 
-// dnsProviderNames returns the supported provider names in sorted order.
-func dnsProviderNames() []string {
-	names := make([]string, 0, len(dnsProviders))
-	for name := range dnsProviders {
+// DNSProviderNames returns the supported provider names in sorted order.
+func DNSProviderNames() []string {
+	names := make([]string, 0, len(DNSProviders))
+	for name := range DNSProviders {
 		names = append(names, name)
 	}
 	sort.Strings(names)
 	return names
 }
 
-// newDNSProvider builds the named DNS-01 provider.
-func newDNSProvider(name string) (challenge.Provider, error) {
+// NewDNSProvider builds the named DNS-01 provider.
+func NewDNSProvider(name string) (challenge.Provider, error) {
 	key := strings.ToLower(strings.TrimSpace(name))
-	info, ok := dnsProviders[key]
+	info, ok := DNSProviders[key]
 	if !ok {
-		return nil, fmt.Errorf("unknown DNS provider %q (supported: %s)", name, strings.Join(dnsProviderNames(), ", "))
+		return nil, fmt.Errorf("unknown DNS provider %q (supported: %s)", name, strings.Join(DNSProviderNames(), ", "))
 	}
 	return info.New()
 }
@@ -116,10 +117,10 @@ func newManualDNSProvider() (challenge.Provider, error) {
 func (m *manualDNSProvider) Present(domain, token, keyAuth string) error {
 	fqdn, value := dns01.GetRecord(domain, keyAuth)
 	fmt.Println()
-	fmt.Println(yellow(bold("Manual DNS-01 challenge for " + domain)))
+	fmt.Println(ui.Yellow(ui.Bold("Manual DNS-01 challenge for " + domain)))
 	fmt.Println("Create this TXT record at your DNS provider:")
-	fmt.Printf("    name : %s\n", cyan(fqdn))
-	fmt.Printf("    value: %s\n", cyan(value))
+	fmt.Printf("    name : %s\n", ui.Cyan(fqdn))
+	fmt.Printf("    value: %s\n", ui.Cyan(value))
 	fmt.Println()
 	fmt.Print("  Press Enter once the record exists and has propagated...")
 	if _, err := m.reader.ReadString('\n'); err != nil {

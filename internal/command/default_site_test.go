@@ -1,9 +1,12 @@
-package main
+package command
 
 import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/Rson9/cert-tool/internal/config"
+	"github.com/Rson9/cert-tool/internal/state"
 )
 
 // writeFileT writes a file, creating parent directories as needed.
@@ -48,7 +51,7 @@ func assertDirEmpty(t *testing.T, dir string) {
 	}
 }
 
-func assertRecordedMove(t *testing.T, state *installState, from, to string) {
+func assertRecordedMove(t *testing.T, state *state.InstallState, from, to string) {
 	t.Helper()
 	for _, m := range state.MovedPaths {
 		if m.From == from {
@@ -77,7 +80,7 @@ func TestDisableConflictingDefaultSitesMovesOutsideIncludePath(t *testing.T) {
 	writeFileT(t, defaultSite, "server { listen 80 default_server; }\n")
 	writeFileT(t, defaultConf, "server { listen 80; }\n")
 
-	cfg := &Config{NginxConfDir: confDir}
+	cfg := &config.Config{NginxConfDir: confDir}
 	if err := disableConflictingDefaultSites(cfg, sitesEnabled, disabledDir); err != nil {
 		t.Fatalf("disableConflictingDefaultSites: %v", err)
 	}
@@ -95,9 +98,9 @@ func TestDisableConflictingDefaultSitesMovesOutsideIncludePath(t *testing.T) {
 	assertExists(t, backupConf)
 
 	// Uninstall must be able to restore both originals.
-	state := loadState()
-	assertRecordedMove(t, state, defaultSite, backupSite)
-	assertRecordedMove(t, state, defaultConf, backupConf)
+	snapshot := state.LoadState()
+	assertRecordedMove(t, snapshot, defaultSite, backupSite)
+	assertRecordedMove(t, snapshot, defaultConf, backupConf)
 }
 
 // Users who ran an older release have default.disabled-by-cert-tool inside
@@ -120,14 +123,14 @@ func TestDisableConflictingDefaultSitesMigratesLegacyFiles(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(filepath.Join(base, "etc/cert-tool/config.json")), 0700); err != nil {
 		t.Fatal(err)
 	}
-	state := loadState()
-	state.recordMoved(filepath.Join(sitesEnabled, "default"), legacySite)
-	state.recordMoved(filepath.Join(confDir, "default.conf"), legacyConf)
-	if err := state.save(); err != nil {
+	snapshot := state.LoadState()
+	snapshot.RecordMoved(filepath.Join(sitesEnabled, "default"), legacySite)
+	snapshot.RecordMoved(filepath.Join(confDir, "default.conf"), legacyConf)
+	if err := snapshot.Save(); err != nil {
 		t.Fatal(err)
 	}
 
-	cfg := &Config{NginxConfDir: confDir}
+	cfg := &config.Config{NginxConfDir: confDir}
 	if err := disableConflictingDefaultSites(cfg, sitesEnabled, disabledDir); err != nil {
 		t.Fatalf("disableConflictingDefaultSites: %v", err)
 	}
@@ -144,7 +147,7 @@ func TestDisableConflictingDefaultSitesMigratesLegacyFiles(t *testing.T) {
 
 	// The recorded destinations follow the migration, so uninstall restores
 	// the files to their original paths.
-	migrated := loadState()
+	migrated := state.LoadState()
 	assertRecordedMove(t, migrated, filepath.Join(sitesEnabled, "default"), backupSite)
 	assertRecordedMove(t, migrated, filepath.Join(confDir, "default.conf"), backupConf)
 }
@@ -163,15 +166,15 @@ func TestDisableConflictingDefaultSitesNoopWhenNoDefaults(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	cfg := &Config{NginxConfDir: confDir}
+	cfg := &config.Config{NginxConfDir: confDir}
 	if err := disableConflictingDefaultSites(cfg, sitesEnabled, disabledDir); err != nil {
 		t.Fatalf("disableConflictingDefaultSites: %v", err)
 	}
 
 	// There was nothing to disable, so the backup directory stays absent.
 	assertNotExists(t, disabledDir)
-	if len(loadState().MovedPaths) != 0 {
-		t.Errorf("MovedPaths = %+v, want none", loadState().MovedPaths)
+	if len(state.LoadState().MovedPaths) != 0 {
+		t.Errorf("MovedPaths = %+v, want none", state.LoadState().MovedPaths)
 	}
 }
 

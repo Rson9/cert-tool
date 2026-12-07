@@ -1,4 +1,4 @@
-package main
+package command
 
 import (
 	"fmt"
@@ -9,6 +9,12 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/Rson9/cert-tool/internal/acme"
+	"github.com/Rson9/cert-tool/internal/config"
+	"github.com/Rson9/cert-tool/internal/nginx"
+	"github.com/Rson9/cert-tool/internal/site"
+	"github.com/Rson9/cert-tool/internal/sysutil"
+	"github.com/Rson9/cert-tool/internal/ui"
 	"gopkg.in/yaml.v3"
 )
 
@@ -19,20 +25,16 @@ import (
 // Manifest is the desired state of the whole server. It is read from
 // cert-tool.yml (YAML or JSON) and applied idempotently by "cert apply".
 type Manifest struct {
-	Email       string     `yaml:"email"`
-	BaseDomain  string     `yaml:"base_domain"`
-	DefaultPort int        `yaml:"default_port"`
-	Staging     bool       `yaml:"staging"`
-	DNSProvider string     `yaml:"dns_provider"`
-	Sites       []SiteSpec `yaml:"sites"`
+	Email       string          `yaml:"email"`
+	BaseDomain  string          `yaml:"base_domain"`
+	DefaultPort int             `yaml:"default_port"`
+	Staging     bool            `yaml:"staging"`
+	DNSProvider string          `yaml:"dns_provider"`
+	Sites       []site.SiteSpec `yaml:"sites"`
 }
 
 // manifestFileNames are the file names looked up by "cert apply -f".
 var manifestFileNames = []string{"cert-tool.yml", "cert-tool.yaml", "cert-tool.json"}
-
-// managedMarker marks nginx configs created by this tool. Only files with this
-// marker are ever modified or deleted by "cert apply --prune".
-const managedMarker = "Managed by cert-tool"
 
 // loadManifest reads and validates the manifest.
 func loadManifest(path string) (*Manifest, error) {
@@ -94,15 +96,15 @@ func loadManifest(path string) (*Manifest, error) {
 
 // applyPlan is the computed difference between the manifest and the server.
 type applyPlan struct {
-	Create    []SiteSpec
-	Update    []SiteSpec
-	Unchanged []SiteSpec
+	Create    []site.SiteSpec
+	Update    []site.SiteSpec
+	Unchanged []site.SiteSpec
 	Delete    []string // domains managed by cert-tool but absent from the manifest
 }
 
 // currentManagedSites scans nginx configs created by this tool and returns
 // domain → upstream.
-func currentManagedSites(cfg *Config) (map[string]string, error) {
+func currentManagedSites(cfg *config.Config) (map[string]string, error) {
 	entries, err := os.ReadDir(cfg.NginxConfDir)
 	if err != nil {
 		return nil, err
@@ -116,7 +118,7 @@ func currentManagedSites(cfg *Config) (map[string]string, error) {
 		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".conf") {
 			continue
 		}
-		if entry.Name() == challengeConfName || entry.Name() == mapConfName {
+		if entry.Name() == config.ChallengeConfName || entry.Name() == config.MapConfName {
 			continue
 		}
 
@@ -125,7 +127,7 @@ func currentManagedSites(cfg *Config) (map[string]string, error) {
 			continue
 		}
 		content := string(data)
-		if !strings.Contains(content, managedMarker) {
+		if !strings.Contains(content, nginx.ManagedMarker) {
 			// Never touch configs we did not create.
 			continue
 		}
@@ -151,7 +153,7 @@ func currentManagedSites(cfg *Config) (map[string]string, error) {
 }
 
 // buildPlan diffs the desired state against the current state.
-func buildPlan(cfg *Config, manifest *Manifest) (*applyPlan, error) {
+func buildPlan(cfg *config.Config, manifest *Manifest) (*applyPlan, error) {
 	current, err := currentManagedSites(cfg)
 	if err != nil {
 		return nil, err
@@ -182,23 +184,23 @@ func buildPlan(cfg *Config, manifest *Manifest) (*applyPlan, error) {
 	return plan, nil
 }
 
-func (p *applyPlan) empty() bool {
+func (p *applyPlan) Empty() bool {
 	return len(p.Create) == 0 && len(p.Update) == 0 && len(p.Delete) == 0
 }
 
 // print renders the plan as a human-readable summary.
-func (p *applyPlan) print() {
+func (p *applyPlan) Print() {
 	for _, spec := range p.Create {
-		fmt.Printf("  %s %-32s -> %s\n", green("+"), cyan(spec.Domain), spec.Upstream)
+		fmt.Printf("  %s %-32s -> %s\n", ui.Green("+"), ui.Cyan(spec.Domain), spec.Upstream)
 	}
 	for _, spec := range p.Update {
-		fmt.Printf("  %s %-32s -> %s\n", yellow("~"), cyan(spec.Domain), spec.Upstream)
+		fmt.Printf("  %s %-32s -> %s\n", ui.Yellow("~"), ui.Cyan(spec.Domain), spec.Upstream)
 	}
 	for _, domain := range p.Delete {
-		fmt.Printf("  %s %-32s\n", red("-"), cyan(domain))
+		fmt.Printf("  %s %-32s\n", ui.Red("-"), ui.Cyan(domain))
 	}
 	for _, spec := range p.Unchanged {
-		fmt.Printf("  %s %-32s -> %s\n", green("="), cyan(spec.Domain), spec.Upstream)
+		fmt.Printf("  %s %-32s -> %s\n", ui.Green("="), ui.Cyan(spec.Domain), spec.Upstream)
 	}
 }
 
@@ -210,8 +212,8 @@ const defaultWorkers = 3
 
 // runProvisioning provisions the given sites concurrently and reloads nginx
 // once at the end. Returns per-site results.
-func runProvisioning(cfg *Config, specs []SiteSpec, accountDir string) []provisionResult {
-	results := make([]provisionResult, len(specs))
+func runProvisioning(cfg *config.Config, specs []site.SiteSpec, accountDir string) []site.ProvisionResult {
+	results := make([]site.ProvisionResult, len(specs))
 	if len(specs) == 0 {
 		return results
 	}
@@ -221,19 +223,19 @@ func runProvisioning(cfg *Config, specs []SiteSpec, accountDir string) []provisi
 
 	for i, spec := range specs {
 		wg.Add(1)
-		go func(index int, spec SiteSpec) {
+		go func(index int, spec site.SiteSpec) {
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			results[index] = provisionSite(cfg, spec, accountDir)
+			results[index] = site.ProvisionSite(cfg, spec, accountDir)
 		}(i, spec)
 	}
 	wg.Wait()
 	return results
 }
 
-// handleApply runs the declarative workflow.
-func handleApply(args []string, cfg *Config) {
+// HandleApply runs the declarative workflow.
+func HandleApply(args []string, cfg *config.Config) {
 	manifestPath := ""
 	prune := false
 	dryRun := false
@@ -272,7 +274,7 @@ func handleApply(args []string, cfg *Config) {
 
 	manifest, err := loadManifest(manifestPath)
 	if err != nil {
-		fmt.Printf("%s %v\n", red("Error:"), err)
+		fmt.Printf("%s %v\n", ui.Red("Error:"), err)
 		os.Exit(1)
 	}
 
@@ -285,56 +287,56 @@ func handleApply(args []string, cfg *Config) {
 		applyCfg.BaseDomain = manifest.BaseDomain
 	}
 	// E-mail is optional but recommended (CA expiry reminders).
-	if applyCfg.Email != "" && !validEmail(applyCfg.Email) {
-		fmt.Printf("%s invalid ACME e-mail address: %q (set \"email\" in the manifest)\n", red("Error:"), applyCfg.Email)
+	if applyCfg.Email != "" && !nginx.ValidEmail(applyCfg.Email) {
+		fmt.Printf("%s invalid ACME e-mail address: %q (set \"email\" in the manifest)\n", ui.Red("Error:"), applyCfg.Email)
 		os.Exit(1)
 	}
 	if applyCfg.Email == "" {
-		fmt.Printf("%s no ACME e-mail configured — expiry reminders are disabled (optional: \"email\" in the manifest)\n", yellow("Note:"))
+		fmt.Printf("%s no ACME e-mail configured — expiry reminders are disabled (optional: \"email\" in the manifest)\n", ui.Yellow("Note:"))
 	}
 
 	// Normalize every site up front so configuration errors fail fast
 	// (this also expands short subdomains against the base domain).
 	seen := map[string]bool{}
 	for i := range manifest.Sites {
-		if err := manifest.Sites[i].normalize(&applyCfg); err != nil {
-			fmt.Printf("%s site %q: %v\n", red("Error:"), manifest.Sites[i].Domain, err)
+		if err := manifest.Sites[i].Normalize(&applyCfg); err != nil {
+			fmt.Printf("%s site %q: %v\n", ui.Red("Error:"), manifest.Sites[i].Domain, err)
 			os.Exit(1)
 		}
 		if seen[manifest.Sites[i].Domain] {
-			fmt.Printf("%s manifest contains %q more than once\n", red("Error:"), manifest.Sites[i].Domain)
+			fmt.Printf("%s manifest contains %q more than once\n", ui.Red("Error:"), manifest.Sites[i].Domain)
 			os.Exit(1)
 		}
 		seen[manifest.Sites[i].Domain] = true
 
 		// Coexistence check: fail fast when a foreign server block already
 		// serves this domain (HTTP-01 would not be able to complete).
-		if err := preflightHTTP01(&applyCfg, manifest.Sites[i]); err != nil {
-			fmt.Printf("%s %v\n", red("Error:"), err)
+		if err := site.PreflightHTTP01(&applyCfg, manifest.Sites[i]); err != nil {
+			fmt.Printf("%s %v\n", ui.Red("Error:"), err)
 			os.Exit(1)
 		}
 	}
 
 	plan, err := buildPlan(&applyCfg, manifest)
 	if err != nil {
-		fmt.Printf("%s %v\n", red("Error:"), err)
+		fmt.Printf("%s %v\n", ui.Red("Error:"), err)
 		os.Exit(1)
 	}
 
-	fmt.Println(yellow(bold("Applying site manifest")))
+	fmt.Println(ui.Yellow(ui.Bold("Applying site manifest")))
 	fmt.Println()
-	plan.print()
+	plan.Print()
 	fmt.Println()
 
-	if plan.empty() {
-		fmt.Println(green(bold("✅ Everything is already up to date.")))
+	if plan.Empty() {
+		fmt.Println(ui.Green(ui.Bold("✅ Everything is already up to date.")))
 		return
 	}
 
 	if dryRun {
-		fmt.Println(yellow("Dry run — nothing was changed. Re-run without --dry-run to apply."))
+		fmt.Println(ui.Yellow("Dry run — nothing was changed. Re-run without --dry-run to apply."))
 		if !prune && len(plan.Delete) > 0 {
-			fmt.Println(yellow("Note: deletions are only performed together with --prune."))
+			fmt.Println(ui.Yellow("Note: deletions are only performed together with --prune."))
 		}
 		return
 	}
@@ -342,55 +344,55 @@ func handleApply(args []string, cfg *Config) {
 	if !prune {
 		if len(plan.Delete) > 0 {
 			fmt.Printf("%s %d site(s) are missing from the manifest but will NOT be deleted (use --prune to remove them): %s\n",
-				yellow("Note:"), len(plan.Delete), strings.Join(plan.Delete, ", "))
+				ui.Yellow("Note:"), len(plan.Delete), strings.Join(plan.Delete, ", "))
 			plan.Delete = nil
 		}
 	}
 
 	// Shared challenge endpoint first, then provision concurrently.
 	if err := ensureSharedConfigs(&applyCfg); err != nil {
-		fmt.Printf("%s failed to prepare the ACME challenge endpoint: %v\n", red("Error:"), err)
+		fmt.Printf("%s failed to prepare the ACME challenge endpoint: %v\n", ui.Red("Error:"), err)
 		os.Exit(1)
 	}
 
-	work := append(append([]SiteSpec{}, plan.Create...), plan.Update...)
+	work := append(append([]site.SiteSpec{}, plan.Create...), plan.Update...)
 	fmt.Printf("Provisioning %d site(s) with %d worker(s)...\n", len(work), workers)
-	results := runProvisioning(&applyCfg, work, defaultAccountDir)
+	results := runProvisioning(&applyCfg, work, acme.DefaultAccountDir)
 
 	failures := 0
 	for _, res := range results {
 		if res.Err != nil {
 			failures++
-			fmt.Printf("   %s %s: %v\n", red("✗"), res.Domain, res.Err)
+			fmt.Printf("   %s %s: %v\n", ui.Red("✗"), res.Domain, res.Err)
 		} else {
-			fmt.Printf("   %s %s: %s (valid until %s)\n", green("✓"), res.Domain, res.Action, res.Expiry)
+			fmt.Printf("   %s %s: %s (valid until %s)\n", ui.Green("✓"), res.Domain, res.Action, res.Expiry)
 		}
 	}
 
 	removed := 0
 	for _, domain := range plan.Delete {
-		if err := removeSite(&applyCfg, domain); err != nil {
+		if err := site.RemoveSite(&applyCfg, domain); err != nil {
 			failures++
-			fmt.Printf("   %s remove %s: %v\n", red("✗"), domain, err)
+			fmt.Printf("   %s remove %s: %v\n", ui.Red("✗"), domain, err)
 		} else {
 			removed++
-			fmt.Printf("   %s removed %s\n", green("✓"), domain)
+			fmt.Printf("   %s removed %s\n", ui.Green("✓"), domain)
 		}
 	}
 
 	if failures == 0 {
-		if err := reloadNginx(); err != nil {
-			fmt.Printf("%s nginx reload failed: %v\n", yellow("Warning:"), err)
+		if err := sysutil.ReloadNginx(); err != nil {
+			fmt.Printf("%s nginx reload failed: %v\n", ui.Yellow("Warning:"), err)
 		}
 	}
 
 	fmt.Println()
 	if failures > 0 {
-		fmt.Printf("%s apply finished with %d failure(s)\n", red(bold("❌")), failures)
+		fmt.Printf("%s apply finished with %d failure(s)\n", ui.Red(ui.Bold("❌")), failures)
 		os.Exit(1)
 	}
 	fmt.Printf("%s apply complete: %d created, %d updated, %d removed, %d unchanged\n",
-		green(bold("✅")), len(plan.Create), len(plan.Update), removed, len(plan.Unchanged))
+		ui.Green(ui.Bold("✅")), len(plan.Create), len(plan.Update), removed, len(plan.Unchanged))
 }
 
 // defaultWorkersSet adjusts the shared worker count used by provisioning and

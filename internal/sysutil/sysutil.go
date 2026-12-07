@@ -1,9 +1,10 @@
-package main
+package sysutil
 
 import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 )
 
@@ -11,13 +12,24 @@ import (
 // Privilege & process helpers
 // ==========================================
 
-func isRoot() bool {
+func IsRoot() bool {
 	return os.Geteuid() == 0
 }
 
-func runPrivileged(name string, args ...string) error {
+// BinaryPath resolves the running binary (used for self re-exec and cron).
+func BinaryPath() string {
+	if execPath, err := os.Executable(); err == nil {
+		if resolved, err := filepath.EvalSymlinks(execPath); err == nil {
+			return resolved
+		}
+		return execPath
+	}
+	return "/usr/local/bin/cert"
+}
+
+func RunPrivileged(name string, args ...string) error {
 	var cmd *exec.Cmd
-	if isRoot() {
+	if IsRoot() {
 		cmd = exec.Command(name, args...)
 	} else {
 		cmd = exec.Command("sudo", append([]string{name}, args...)...)
@@ -27,9 +39,9 @@ func runPrivileged(name string, args ...string) error {
 	return cmd.Run()
 }
 
-func runPrivilegedOutput(name string, args ...string) (string, error) {
+func RunPrivilegedOutput(name string, args ...string) (string, error) {
 	var cmd *exec.Cmd
-	if isRoot() {
+	if IsRoot() {
 		cmd = exec.Command(name, args...)
 	} else {
 		cmd = exec.Command("sudo", append([]string{name}, args...)...)
@@ -38,30 +50,30 @@ func runPrivilegedOutput(name string, args ...string) (string, error) {
 	return string(out), err
 }
 
-// reloadNginx reloads nginx using whatever service manager is available.
-func reloadNginx() error {
+// ReloadNginx reloads nginx using whatever service manager is available.
+func ReloadNginx() error {
 	if _, err := exec.LookPath("systemctl"); err == nil {
-		if err := runPrivileged("systemctl", "reload", "nginx"); err == nil {
+		if err := RunPrivileged("systemctl", "reload", "nginx"); err == nil {
 			return nil
 		}
-		if err := runPrivileged("systemctl", "restart", "nginx"); err == nil {
+		if err := RunPrivileged("systemctl", "restart", "nginx"); err == nil {
 			return nil
 		}
 	}
 	if _, err := exec.LookPath("rc-service"); err == nil {
-		if err := runPrivileged("rc-service", "nginx", "reload"); err == nil {
+		if err := RunPrivileged("rc-service", "nginx", "reload"); err == nil {
 			return nil
 		}
 	}
-	nginxBin, err := findNginx()
+	nginxBin, err := FindNginx()
 	if err == nil {
-		return runPrivileged(nginxBin, "-s", "reload")
+		return RunPrivileged(nginxBin, "-s", "reload")
 	}
 	return fmt.Errorf("no available method to reload nginx")
 }
 
-// findNginx locates the nginx binary.
-func findNginx() (string, error) {
+// FindNginx locates the nginx binary.
+func FindNginx() (string, error) {
 	if path, err := exec.LookPath("nginx"); err == nil {
 		return path, nil
 	}
@@ -87,15 +99,15 @@ func findNginx() (string, error) {
 // helpers work both as root and through sudo, so every code path is safe in
 // either mode.
 
-func ensureDir(dir string, mode os.FileMode) error {
+func EnsureDir(dir string, mode os.FileMode) error {
 	if err := os.MkdirAll(dir, mode); err == nil {
 		_ = os.Chmod(dir, mode)
 		return nil
 	}
-	return runPrivileged("mkdir", "-p", dir)
+	return RunPrivileged("mkdir", "-p", dir)
 }
 
-func writePrivilegedFile(path string, data []byte, mode os.FileMode) error {
+func WritePrivilegedFile(path string, data []byte, mode os.FileMode) error {
 	// Try a direct write first, fall back to sudo for root-owned locations.
 	if err := os.WriteFile(path, data, mode); err == nil {
 		_ = os.Chmod(path, mode)
@@ -113,32 +125,32 @@ func writePrivilegedFile(path string, data []byte, mode os.FileMode) error {
 	}
 	tmp.Close()
 
-	if err := runPrivileged("cp", tmp.Name(), path); err != nil {
+	if err := RunPrivileged("cp", tmp.Name(), path); err != nil {
 		return err
 	}
-	return runPrivileged("chmod", fmt.Sprintf("%o", mode), path)
+	return RunPrivileged("chmod", fmt.Sprintf("%o", mode), path)
 }
 
-func readFilePrivileged(path string) ([]byte, error) {
+func ReadFilePrivileged(path string) ([]byte, error) {
 	if data, err := os.ReadFile(path); err == nil {
 		return data, nil
 	}
-	out, err := runPrivilegedOutput("cat", path)
+	out, err := RunPrivilegedOutput("cat", path)
 	if err != nil {
 		return nil, err
 	}
 	return []byte(out), nil
 }
 
-func removePrivilegedFile(path string) error {
+func RemovePrivilegedFile(path string) error {
 	if err := os.Remove(path); err == nil || os.IsNotExist(err) {
 		return nil
 	}
-	return runPrivileged("rm", "-f", path)
+	return RunPrivileged("rm", "-f", path)
 }
 
-// dirWritable reports whether the current user can create files in dir.
-func dirWritable(dir string) bool {
+// DirWritable reports whether the current user can create files in dir.
+func DirWritable(dir string) bool {
 	probe, err := os.CreateTemp(dir, ".cert-writability-probe-*")
 	if err != nil {
 		return false
@@ -153,8 +165,8 @@ func dirWritable(dir string) bool {
 // Service state (used by the install snapshot & uninstall)
 // ==========================================
 
-// serviceIsEnabled reports whether the service starts at boot.
-func serviceIsEnabled(name string) bool {
+// ServiceIsEnabled reports whether the service starts at boot.
+func ServiceIsEnabled(name string) bool {
 	if _, err := exec.LookPath("systemctl"); err == nil {
 		out, err := exec.Command("systemctl", "is-enabled", name).CombinedOutput()
 		if err != nil {
@@ -170,8 +182,8 @@ func serviceIsEnabled(name string) bool {
 	return true // unknown service manager — assume pre-existing, never "restore"
 }
 
-// serviceIsActive reports whether the service is currently running.
-func serviceIsActive(name string) bool {
+// ServiceIsActive reports whether the service is currently running.
+func ServiceIsActive(name string) bool {
 	if _, err := exec.LookPath("systemctl"); err == nil {
 		return exec.Command("systemctl", "is-active", name).Run() == nil
 	}
@@ -181,23 +193,23 @@ func serviceIsActive(name string) bool {
 	return true
 }
 
-func stopService(name string) {
+func StopService(name string) {
 	if _, err := exec.LookPath("systemctl"); err == nil {
-		_ = runPrivileged("systemctl", "stop", name)
+		_ = RunPrivileged("systemctl", "stop", name)
 		return
 	}
 	if _, err := exec.LookPath("rc-service"); err == nil {
-		_ = runPrivileged("rc-service", name, "stop")
+		_ = RunPrivileged("rc-service", name, "stop")
 	}
 }
 
-func disableService(name string) {
+func DisableService(name string) {
 	if _, err := exec.LookPath("systemctl"); err == nil {
-		_ = runPrivileged("systemctl", "disable", name)
+		_ = RunPrivileged("systemctl", "disable", name)
 		return
 	}
 	if _, err := exec.LookPath("rc-update"); err == nil {
-		_ = runPrivileged("rc-update", "del", name)
+		_ = RunPrivileged("rc-update", "del", name)
 	}
 }
 
@@ -215,9 +227,9 @@ type PkgManager struct {
 	ServiceCmd string
 }
 
-// isPackageInstalled reports whether the package is already present, so that
+// IsPackageInstalled reports whether the package is already present, so that
 // the install snapshot can tell "ours" from "pre-existing".
-func isPackageInstalled(pm *PkgManager, pkg string) bool {
+func IsPackageInstalled(pm *PkgManager, pkg string) bool {
 	if pm == nil || len(pm.QueryCmd) == 0 {
 		return true // unknown — treat as pre-existing and never remove it
 	}
@@ -225,7 +237,7 @@ func isPackageInstalled(pm *PkgManager, pkg string) bool {
 	return cmd.Run() == nil
 }
 
-func detectPackageManager() *PkgManager {
+func DetectPackageManager() *PkgManager {
 	if _, err := exec.LookPath("apt-get"); err == nil {
 		return &PkgManager{
 			Name:       "apt",
