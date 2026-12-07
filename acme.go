@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
+	"net/http"
 	"path/filepath"
 	"time"
 
@@ -51,37 +52,20 @@ type issueRequest struct {
 	Email       string   // ACME account e-mail
 	AccountDir  string   // where the ACME account key/registration live
 	Staging     bool     // use the Let's Encrypt staging environment
+
+	// cadirURL and httpClient override the CA directory and HTTP client.
+	// Production callers leave them empty; tests point the client at a local
+	// mock ACME server instead of Let's Encrypt.
+	cadirURL   string
+	httpClient *http.Client
 }
 
 // obtainCertificate runs a full ACME order and returns the issued certificate.
 // Challenge solving is delegated to the shared webroot (HTTP-01) or to a DNS
 // provider (DNS-01, required for wildcard domains).
 func obtainCertificate(req issueRequest) (*certificate.Resource, error) {
-	user, err := loadACMEUser(req.AccountDir, req.Email)
+	client, _, err := ensureACMEAccount(req)
 	if err != nil {
-		return nil, err
-	}
-
-	config := lego.NewConfig(user)
-	config.CADirURL = caProduction
-	if req.Staging {
-		config.CADirURL = caStaging
-	}
-	config.Certificate.KeyType = certcrypto.EC256
-	config.UserAgent = "cert-tool/" + version
-
-	client, err := lego.NewClient(config)
-	if err != nil {
-		return nil, fmt.Errorf("cannot create ACME client: %w", err)
-	}
-
-	// Register (idempotent: an existing account key returns the existing account).
-	reg, err := client.Registration.Register(registration.RegisterOptions{TermsOfServiceAgreed: true})
-	if err != nil {
-		return nil, fmt.Errorf("ACME account registration failed: %w", err)
-	}
-	user.reg = reg
-	if err := saveACMERegistration(req.AccountDir, reg); err != nil {
 		return nil, err
 	}
 
@@ -108,6 +92,66 @@ func obtainCertificate(req issueRequest) (*certificate.Resource, error) {
 		return nil, fmt.Errorf("certificate issuance failed: %w", err)
 	}
 	return resource, nil
+}
+
+// ensureACMEAccount loads the local ACME account and returns a client that is
+// ready to place orders. It registers a new account only when none has been
+// stored yet; an existing account is reused as-is.
+//
+// Re-registering is not merely wasteful. When a registration has been loaded,
+// lego builds the client with the account URI as the JWS KID, so a subsequent
+// Register call signs the request with that KID. The ACME new-account endpoint
+// requires a JWS with an embedded JWK, which makes every retry fail with:
+//
+//	400 malformed :: Unable to validate JWS :: No embedded JWK in JWS header
+func ensureACMEAccount(req issueRequest) (*lego.Client, *acmeUser, error) {
+	user, err := loadACMEUser(req.AccountDir, req.Email)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	client, err := newACMEClient(req, user)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	if user.reg != nil {
+		return client, user, nil // existing account: reuse it, never re-register
+	}
+
+	reg, err := client.Registration.Register(registration.RegisterOptions{TermsOfServiceAgreed: true})
+	if err != nil {
+		return nil, nil, fmt.Errorf("ACME account registration failed: %w", err)
+	}
+	user.reg = reg
+	if err := saveACMERegistration(req.AccountDir, reg); err != nil {
+		return nil, nil, err
+	}
+	return client, user, nil
+}
+
+// newACMEClient builds a lego client for the requested CA. The user's stored
+// registration (if any) determines whether requests are signed with a KID.
+func newACMEClient(req issueRequest, user *acmeUser) (*lego.Client, error) {
+	config := lego.NewConfig(user)
+	config.CADirURL = caProduction
+	if req.Staging {
+		config.CADirURL = caStaging
+	}
+	if req.cadirURL != "" {
+		config.CADirURL = req.cadirURL
+	}
+	config.Certificate.KeyType = certcrypto.EC256
+	config.UserAgent = "cert-tool/" + version
+	if req.httpClient != nil {
+		config.HTTPClient = req.httpClient
+	}
+
+	client, err := lego.NewClient(config)
+	if err != nil {
+		return nil, fmt.Errorf("cannot create ACME client: %w", err)
+	}
+	return client, nil
 }
 
 // ==========================================
