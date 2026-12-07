@@ -26,6 +26,21 @@ func addIfExists(list *[]string, path string) {
 	}
 }
 
+// createdDirUnremovableReason reports why a directory recorded as created by
+// cert-tool must be kept during uninstall. The disabled-site backup directory
+// is kept while it still holds files, so a distro default site that could not
+// be restored is never lost.
+func createdDirUnremovableReason(dir, disabledDir string) string {
+	if dir != disabledDir {
+		return ""
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("%s still holds disabled site backups; left in place (restore them manually)", dir)
+}
+
 // uninstallPlan lists every action uninstall would take.
 type uninstallPlan struct {
 	restore        []movedPath // move back
@@ -100,6 +115,10 @@ func buildUninstallPlan(cfg *Config, state *installState, keepSites, keepPackage
 		addIfExists(&plan.removePaths, path)
 	}
 	for _, dir := range state.DirsCreated {
+		if reason := createdDirUnremovableReason(dir, disabledSitesDir); reason != "" {
+			plan.warnings = append(plan.warnings, reason)
+			continue
+		}
 		addIfExists(&plan.removePaths, dir)
 	}
 	if keepSites {
