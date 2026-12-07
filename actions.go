@@ -17,6 +17,19 @@ import (
 // Shared helpers
 // ==========================================
 
+const (
+	// defaultSitesEnabledDir is where Debian/Ubuntu keep their enabled server
+	// blocks. It is matched by the conventional `include sites-enabled/*;`.
+	defaultSitesEnabledDir = "/etc/nginx/sites-enabled"
+
+	// disabledSitesDir backs up distro default sites that conflict with the
+	// ACME challenge endpoint. It must live outside every nginx include glob
+	// (sites-enabled/*, conf.d/*.conf, …): renaming a file in place leaves it
+	// loaded by `include sites-enabled/*;`, so it keeps answering HTTP-01 with
+	// its own 404 page.
+	disabledSitesDir = "/etc/cert-tool/disabled-sites"
+)
+
 // renderToFile renders a template into a temp file and copies it to destPath
 // with safe permissions.
 func renderToFile(name, tmplBody, destPath string, data interface{}) error {
@@ -50,22 +63,11 @@ func mustReadFile(path string) []byte {
 // pre-existing nginx setup: foreign server blocks are never rewritten and the
 // challenge endpoint only claims the port 80 default_server when free.
 func ensureSharedConfigs(cfg *Config) error {
-	// 1. Move aside conflicting distro default sites on port 80 (back up, never
-	// delete, and record the move so 'cert uninstall' can restore it).
-	if _, err := os.Stat("/etc/nginx/sites-enabled/default"); err == nil {
-		fmt.Printf("   %s disabling conflicting default site -> /etc/nginx/sites-enabled/default.disabled-by-cert-tool\n", yellow("Note:"))
-		const from = "/etc/nginx/sites-enabled/default"
-		const to = "/etc/nginx/sites-enabled/default.disabled-by-cert-tool"
-		if err := runPrivileged("mv", from, to); err == nil {
-			recordMove(from, to)
-		}
-	}
-	defaultConfPath := filepath.Join(cfg.NginxConfDir, "default.conf")
-	if _, err := os.Stat(defaultConfPath); err == nil {
-		fmt.Printf("   %s backing up conflicting %s -> %s.bak\n", yellow("Note:"), defaultConfPath, defaultConfPath)
-		if err := runPrivileged("mv", defaultConfPath, defaultConfPath+".bak"); err == nil {
-			recordMove(defaultConfPath, defaultConfPath+".bak")
-		}
+	// 1. Move conflicting distro default sites out of the nginx include path
+	// (back up, never delete, and record the move so 'cert uninstall' can
+	// restore it).
+	if err := disableConflictingDefaultSites(cfg, defaultSitesEnabledDir, disabledSitesDir); err != nil {
+		return err
 	}
 
 	// 2. Shared upgrade map (referenced by every generated site config).
@@ -97,6 +99,72 @@ func ensureSharedConfigs(cfg *Config) error {
 	}
 
 	return reloadNginx()
+}
+
+// disableConflictingDefaultSites moves distro "welcome" server blocks out of
+// the nginx include path. Debian/Ubuntu load every file in sites-enabled/ via
+// `include sites-enabled/*;`, so renaming the file in place (for example to
+// default.disabled-by-cert-tool) does not disable it: nginx keeps loading it
+// and it keeps answering HTTP-01 challenges with its own 404 page.
+//
+// Files are backed up under disabledDir and the move is recorded so that
+// 'cert uninstall' can restore the original site.
+func disableConflictingDefaultSites(cfg *Config, sitesEnabledDir, disabledDir string) error {
+	// original is the path nginx used to load the file from (used to restore
+	// it on uninstall); path is where it currently lives.
+	candidates := []struct{ path, original string }{
+		// Current Debian/Ubuntu default site.
+		{filepath.Join(sitesEnabledDir, "default"), filepath.Join(sitesEnabledDir, "default")},
+		// Legacy layout: earlier cert-tool versions renamed the file in place,
+		// which `include sites-enabled/*;` still loads.
+		{filepath.Join(sitesEnabledDir, "default.disabled-by-cert-tool"), filepath.Join(sitesEnabledDir, "default")},
+		// RHEL-style default site, plus the .bak sibling left by older versions.
+		{filepath.Join(cfg.NginxConfDir, "default.conf"), filepath.Join(cfg.NginxConfDir, "default.conf")},
+		{filepath.Join(cfg.NginxConfDir, "default.conf.bak"), filepath.Join(cfg.NginxConfDir, "default.conf")},
+	}
+
+	var pending []struct{ path, original string }
+	for _, c := range candidates {
+		if _, err := os.Stat(c.path); err == nil {
+			pending = append(pending, c)
+		}
+	}
+	if len(pending) == 0 {
+		return nil
+	}
+
+	if err := ensureTrackedDir(disabledDir, 0700); err != nil {
+		return err
+	}
+
+	for _, c := range pending {
+		dest := uniqueDisabledPath(disabledDir, filepath.Base(c.original))
+		if err := moveFile(c.path, dest); err != nil {
+			return fmt.Errorf("cannot move %s out of the nginx include path: %w", c.path, err)
+		}
+		fmt.Printf("   %s disabling conflicting default site -> %s\n", yellow("Note:"), dest)
+		recordMove(c.original, dest)
+	}
+	return nil
+}
+
+// uniqueDisabledPath returns a non-existing path inside dir for name.
+func uniqueDisabledPath(dir, name string) string {
+	dest := filepath.Join(dir, name)
+	for i := 1; ; i++ {
+		if _, err := os.Stat(dest); err != nil {
+			return dest
+		}
+		dest = filepath.Join(dir, fmt.Sprintf("%s.%d", name, i))
+	}
+}
+
+// moveFile renames a file, falling back to sudo for root-owned locations.
+func moveFile(from, to string) error {
+	if err := os.Rename(from, to); err == nil {
+		return nil
+	}
+	return runPrivileged("mv", from, to)
 }
 
 // nginxConfigDump returns the fully expanded nginx configuration (`nginx -T`).

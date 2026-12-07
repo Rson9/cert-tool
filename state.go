@@ -79,10 +79,13 @@ func (s *installState) recordDirCreated(dir string) {
 }
 
 // recordMoved notes a pre-existing file we moved aside. Uninstall moves it
-// back, so the server is left exactly as it was found.
+// back, so the server is left exactly as it was found. If the same original
+// path was already recorded, the destination is updated (e.g. when a legacy
+// in-place disabled file is migrated to the disabled-sites directory).
 func (s *installState) recordMoved(from, to string) {
-	for _, m := range s.MovedPaths {
+	for i, m := range s.MovedPaths {
 		if m.From == from {
+			s.MovedPaths[i].To = to
 			return
 		}
 	}
