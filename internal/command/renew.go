@@ -1,4 +1,4 @@
-package main
+package command
 
 import (
 	"fmt"
@@ -6,6 +6,12 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Rson9/cert-tool/internal/acme"
+	"github.com/Rson9/cert-tool/internal/config"
+	"github.com/Rson9/cert-tool/internal/site"
+	"github.com/Rson9/cert-tool/internal/sysutil"
+	"github.com/Rson9/cert-tool/internal/ui"
 )
 
 // ==========================================
@@ -14,15 +20,15 @@ import (
 
 // renewalJob describes one certificate that is due for renewal.
 type renewalJob struct {
-	meta   *certMeta
+	meta   *acme.CertMeta
 	expiry time.Time
-	result provisionResult
+	result site.ProvisionResult
 }
 
-// handleRenew renews every managed certificate that is due. It is designed to
+// HandleRenew renews every managed certificate that is due. It is designed to
 // run unattended from cron and is idempotent: certificates that are not close
 // to expiry are left untouched unless --force is given.
-func handleRenew(args []string, cfg *Config) {
+func HandleRenew(args []string, cfg *config.Config) {
 	days := 30
 	force := false
 	quiet := false
@@ -48,13 +54,13 @@ func handleRenew(args []string, cfg *Config) {
 	}
 
 	if !quiet {
-		fmt.Printf("%s (renewing certificates that expire within %d days)\n", yellow(bold("Certificate renewal")), days)
+		fmt.Printf("%s (renewing certificates that expire within %d days)\n", ui.Yellow(ui.Bold("Certificate renewal")), days)
 	}
 
 	jobs := collectRenewals(cfg, days, force)
 	if len(jobs) == 0 {
 		if !quiet {
-			fmt.Println(green("✅ All certificates are up to date."))
+			fmt.Println(ui.Green("✅ All certificates are up to date."))
 		}
 		return
 	}
@@ -71,34 +77,34 @@ func handleRenew(args []string, cfg *Config) {
 			defer func() { <-sem }()
 
 			fmt.Printf("   [%s] renewing (expires %s)...\n", job.meta.Domain, job.expiry.Format("2006-01-02"))
-			resource, err := obtainCertificate(issueRequest{
+			resource, err := acme.ObtainCertificate(acme.IssueRequest{
 				Domains:     append([]string{job.meta.Domain}, job.meta.SANs...),
 				DNSProvider: job.meta.DNSProvider,
 				WebrootDir:  cfg.WebrootDir,
 				Email:       cfg.Email,
-				AccountDir:  defaultAccountDir,
+				AccountDir:  acme.DefaultAccountDir,
 				Staging:     job.meta.Staging,
 			})
 			if err != nil {
-				job.result = provisionResult{Domain: job.meta.Domain, Err: err}
+				job.result = site.ProvisionResult{Domain: job.meta.Domain, Err: err}
 				return
 			}
 
-			certPath, keyPath := certFilePaths(cfg.CertDir, job.meta.Domain)
-			if err := writePrivilegedFile(keyPath, resource.PrivateKey, 0600); err != nil {
-				job.result = provisionResult{Domain: job.meta.Domain, Err: err}
+			certPath, keyPath := site.CertFilePaths(cfg.CertDir, job.meta.Domain)
+			if err := sysutil.WritePrivilegedFile(keyPath, resource.PrivateKey, 0600); err != nil {
+				job.result = site.ProvisionResult{Domain: job.meta.Domain, Err: err}
 				return
 			}
-			if err := writePrivilegedFile(certPath, resource.Certificate, 0644); err != nil {
-				job.result = provisionResult{Domain: job.meta.Domain, Err: err}
+			if err := sysutil.WritePrivilegedFile(certPath, resource.Certificate, 0644); err != nil {
+				job.result = site.ProvisionResult{Domain: job.meta.Domain, Err: err}
 				return
 			}
 			job.meta.IssuedAt = time.Now().UTC()
 			job.meta.CertURL = resource.CertURL
-			_ = saveCertMeta(cfg.CertDir, job.meta)
+			_ = acme.SaveCertMeta(cfg.CertDir, job.meta)
 
-			job.result = provisionResult{Domain: job.meta.Domain, Action: "renewed"}
-			if expiry, err := certPEMExpiry(resource.Certificate); err == nil {
+			job.result = site.ProvisionResult{Domain: job.meta.Domain, Action: "renewed"}
+			if expiry, err := acme.CertPEMExpiry(resource.Certificate); err == nil {
 				job.result.Expiry = expiry.UTC().Format("2006-01-02")
 			}
 		}(&jobs[i])
@@ -109,29 +115,29 @@ func handleRenew(args []string, cfg *Config) {
 	for _, job := range jobs {
 		if job.result.Err != nil {
 			failures++
-			fmt.Printf("   %s %s: %v\n", red("✗"), job.meta.Domain, job.result.Err)
+			fmt.Printf("   %s %s: %v\n", ui.Red("✗"), job.meta.Domain, job.result.Err)
 		} else {
-			fmt.Printf("   %s %s: renewed, valid until %s\n", green("✓"), job.meta.Domain, job.result.Expiry)
+			fmt.Printf("   %s %s: renewed, valid until %s\n", ui.Green("✓"), job.meta.Domain, job.result.Expiry)
 		}
 	}
 
 	if failures == 0 {
-		if err := reloadNginx(); err != nil {
-			fmt.Printf("%s nginx reload failed: %v\n", yellow("Warning:"), err)
+		if err := sysutil.ReloadNginx(); err != nil {
+			fmt.Printf("%s nginx reload failed: %v\n", ui.Yellow("Warning:"), err)
 		}
 	}
 
 	if failures > 0 {
-		fmt.Printf("%s renewal finished with %d failure(s)\n", red(bold("❌")), failures)
+		fmt.Printf("%s renewal finished with %d failure(s)\n", ui.Red(ui.Bold("❌")), failures)
 		os.Exit(1)
 	}
 	if !quiet {
-		fmt.Println(green(bold("✅ Renewal complete.")))
+		fmt.Println(ui.Green(ui.Bold("✅ Renewal complete.")))
 	}
 }
 
 // collectRenewals lists certificates that are due for renewal.
-func collectRenewals(cfg *Config, days int, force bool) []renewalJob {
+func collectRenewals(cfg *config.Config, days int, force bool) []renewalJob {
 	entries, err := os.ReadDir(cfg.CertDir)
 	if err != nil {
 		return nil
@@ -143,13 +149,13 @@ func collectRenewals(cfg *Config, days int, force bool) []renewalJob {
 			continue
 		}
 		domain := strings.TrimSuffix(entry.Name(), ".meta.json")
-		meta := loadCertMeta(cfg.CertDir, domain)
+		meta := acme.LoadCertMeta(cfg.CertDir, domain)
 		if meta == nil {
 			continue
 		}
 
-		certPath, _ := certFilePaths(cfg.CertDir, meta.Domain)
-		expiry, err := certNotAfter(certPath)
+		certPath, _ := site.CertFilePaths(cfg.CertDir, meta.Domain)
+		expiry, err := acme.CertNotAfter(certPath)
 		if err != nil {
 			// Metadata without a readable certificate: always re-issue.
 			jobs = append(jobs, renewalJob{meta: meta})
@@ -183,5 +189,5 @@ MAILTO=""
 
 17 3 * * * root %s renew --quiet >> /var/log/cert-tool-renew.log 2>&1
 `, binaryPath)
-	return writePrivilegedFile(renewalCronPath, []byte(content), 0644)
+	return sysutil.WritePrivilegedFile(renewalCronPath, []byte(content), 0644)
 }

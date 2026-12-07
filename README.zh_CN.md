@@ -70,6 +70,21 @@ make build          # 或 make release 构建全部平台到 dist/
 sudo make install
 ```
 
+### 项目结构
+
+```text
+cmd/cert/            CLI 入口（命令分发与提权）
+internal/command/    子命令实现：add / apply / renew / uninstall / …
+internal/acme/       ACME 引擎（lego）与 DNS-01 provider
+internal/site/       站点签发流程与证书路径
+internal/nginx/      nginx 模板、校验与 `nginx -T` 解析
+internal/config/     全局配置
+internal/state/      uninstall 使用的安装快照
+internal/sysutil/    提权文件/进程、服务、包管理
+internal/ui/         终端配色
+internal/buildinfo/  构建时版本号（通过 -ldflags 注入）
+```
+
 ## 🏁 快速上手
 
 只需两条命令：

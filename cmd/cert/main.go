@@ -1,3 +1,4 @@
+// Command cert is a small HTTPS certificate & nginx reverse-proxy manager.
 package main
 
 import (
@@ -6,20 +7,11 @@ import (
 	"os/exec"
 	"path/filepath"
 
-	"github.com/fatih/color"
-)
-
-// version is injected at build time:
-//
-//	go build -ldflags "-X main.version=v1.2.3"
-var version = "dev"
-
-var (
-	green  = color.New(color.FgGreen).SprintFunc()
-	yellow = color.New(color.FgYellow).SprintFunc()
-	red    = color.New(color.FgRed).SprintFunc()
-	cyan   = color.New(color.FgCyan).SprintFunc()
-	bold   = color.New(color.Bold).SprintFunc()
+	"github.com/Rson9/cert-tool/internal/buildinfo"
+	"github.com/Rson9/cert-tool/internal/command"
+	"github.com/Rson9/cert-tool/internal/config"
+	"github.com/Rson9/cert-tool/internal/sysutil"
+	"github.com/Rson9/cert-tool/internal/ui"
 )
 
 // privilegedCommands manage system state and re-execute themselves through sudo
@@ -41,46 +33,46 @@ func main() {
 		os.Exit(1)
 	}
 
-	command := os.Args[1]
-	if privilegedCommands[command] && !isReadOnlyInvocation(command) && needsElevation(command) {
+	commandName := os.Args[1]
+	if privilegedCommands[commandName] && !isReadOnlyInvocation(commandName) && needsElevation(commandName) {
 		elevateIfNeeded()
 	}
 
-	cfg, _ := loadConfig()
+	cfg, _ := config.LoadConfig()
 
-	switch command {
+	switch commandName {
 	case "add":
-		handleAdd(os.Args[2:], cfg)
+		command.HandleAdd(os.Args[2:], cfg)
 	case "remove":
-		handleRemove(os.Args[2:], cfg)
+		command.HandleRemove(os.Args[2:], cfg)
 	case "apply":
-		handleApply(os.Args[2:], cfg)
+		command.HandleApply(os.Args[2:], cfg)
 	case "renew":
-		handleRenew(os.Args[2:], cfg)
+		command.HandleRenew(os.Args[2:], cfg)
 	case "list":
-		handleList(cfg)
+		command.HandleList(cfg)
 	case "test":
-		handleTest(os.Args[2:], cfg)
+		command.HandleTest(os.Args[2:], cfg)
 	case "check":
-		handleCheck(cfg)
+		command.HandleCheck(cfg)
 	case "dns":
-		handleDNS(os.Args[2:])
+		command.HandleDNS(os.Args[2:])
 	case "init":
-		handleInit(os.Args[2:], cfg)
+		command.HandleInit(os.Args[2:], cfg)
 	case "config":
-		handleConfig(os.Args[2:], cfg)
+		command.HandleConfig(os.Args[2:], cfg)
 	case "install":
-		handleInstall()
+		command.HandleInstall()
 	case "uninstall":
-		handleUninstall(os.Args[2:], cfg)
+		command.HandleUninstall(os.Args[2:], cfg)
 	case "update":
-		handleUpdate(os.Args[2:])
+		command.HandleUpdate(os.Args[2:])
 	case "version", "--version", "-v":
-		fmt.Printf("cert %s\n", version)
+		fmt.Printf("cert %s\n", buildinfo.Version)
 	case "help", "--help", "-h":
 		showHelp()
 	default:
-		fmt.Printf("%s unknown command: %s\n\n", red("Error:"), command)
+		fmt.Printf("%s unknown command: %s\n\n", ui.Red("Error:"), commandName)
 		showHelp()
 		os.Exit(1)
 	}
@@ -89,8 +81,8 @@ func main() {
 // isReadOnlyInvocation reports whether a privileged command was invoked in a
 // mode that only reads (e.g. "cert apply --dry-run") and therefore does not
 // need root privileges.
-func isReadOnlyInvocation(command string) bool {
-	if command != "apply" && command != "uninstall" && command != "update" {
+func isReadOnlyInvocation(commandName string) bool {
+	if commandName != "apply" && commandName != "uninstall" && commandName != "update" {
 		return false
 	}
 	for _, arg := range os.Args[2:] {
@@ -104,12 +96,12 @@ func isReadOnlyInvocation(command string) bool {
 // needsElevation reports whether the command has to run as root. Binary
 // management commands only need privileges when the install location is not
 // writable by the current user.
-func needsElevation(command string) bool {
-	switch command {
+func needsElevation(commandName string) bool {
+	switch commandName {
 	case "update":
-		return !dirWritable(filepath.Dir(certBinaryPath()))
+		return !sysutil.DirWritable(filepath.Dir(sysutil.BinaryPath()))
 	case "install":
-		return !dirWritable("/usr/local/bin")
+		return !sysutil.DirWritable("/usr/local/bin")
 	default:
 		return true
 	}
@@ -118,16 +110,16 @@ func needsElevation(command string) bool {
 // elevateIfNeeded re-executes the current command with root privileges via
 // sudo (one prompt for the whole run instead of many).
 func elevateIfNeeded() {
-	if isRoot() {
+	if sysutil.IsRoot() {
 		return
 	}
 	sudoPath, err := exec.LookPath("sudo")
 	if err != nil {
-		fmt.Printf("%s this command needs root privileges (install sudo or re-run as root)\n", red("Error:"))
+		fmt.Printf("%s this command needs root privileges (install sudo or re-run as root)\n", ui.Red("Error:"))
 		os.Exit(1)
 	}
 
-	self := certBinaryPath()
+	self := sysutil.BinaryPath()
 
 	args := []string{"env"}
 	if cfgPath := os.Getenv("CERT_CONFIG"); cfgPath != "" {
@@ -146,25 +138,14 @@ func elevateIfNeeded() {
 		os.Exit(exitErr.ExitCode())
 	}
 	if err != nil {
-		fmt.Printf("%s failed to gain root privileges: %v\n", red("Error:"), err)
+		fmt.Printf("%s failed to gain root privileges: %v\n", ui.Red("Error:"), err)
 		os.Exit(1)
 	}
 	os.Exit(0)
 }
 
-// certBinaryPath resolves the running binary (used for self re-exec and cron).
-func certBinaryPath() string {
-	if execPath, err := os.Executable(); err == nil {
-		if resolved, err := filepath.EvalSymlinks(execPath); err == nil {
-			return resolved
-		}
-		return execPath
-	}
-	return "/usr/local/bin/cert"
-}
-
 func showHelp() {
-	fmt.Println(yellow(bold("cert - HTTPS certificate & Nginx reverse proxy manager")))
+	fmt.Println(ui.Yellow(ui.Bold("cert - HTTPS certificate & Nginx reverse proxy manager")))
 	fmt.Println()
 	fmt.Println("Usage:")
 	fmt.Println("  cert init [flags]                 Initialize this server (nginx, shared ACME endpoint, renewal cron)")

@@ -1,4 +1,4 @@
-package main
+package acme
 
 import (
 	"crypto"
@@ -13,6 +13,9 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/Rson9/cert-tool/internal/buildinfo"
+	"github.com/Rson9/cert-tool/internal/nginx"
+	"github.com/Rson9/cert-tool/internal/sysutil"
 	"github.com/go-acme/lego/v4/certcrypto"
 	"github.com/go-acme/lego/v4/certificate"
 	"github.com/go-acme/lego/v4/challenge"
@@ -25,8 +28,8 @@ import (
 // ==========================================
 
 const (
-	defaultAccountDir = "/etc/cert-tool/account"
-	accountKeyFile    = "account.key"
+	DefaultAccountDir = "/etc/cert-tool/account"
+	AccountKeyFile    = "account.key"
 	accountRegFile    = "account.json"
 
 	caProduction = lego.LEDirectoryProduction
@@ -44,8 +47,8 @@ func (u *acmeUser) GetEmail() string                        { return u.email }
 func (u *acmeUser) GetPrivateKey() crypto.PrivateKey        { return u.key }
 func (u *acmeUser) GetRegistration() *registration.Resource { return u.reg }
 
-// issueRequest describes one certificate issuance.
-type issueRequest struct {
+// IssueRequest describes one certificate issuance.
+type IssueRequest struct {
 	Domains     []string // first entry becomes the CN
 	DNSProvider string   // empty = HTTP-01 via webroot
 	WebrootDir  string   // used for HTTP-01
@@ -60,10 +63,10 @@ type issueRequest struct {
 	httpClient *http.Client
 }
 
-// obtainCertificate runs a full ACME order and returns the issued certificate.
+// ObtainCertificate runs a full ACME order and returns the issued certificate.
 // Challenge solving is delegated to the shared webroot (HTTP-01) or to a DNS
 // provider (DNS-01, required for wildcard domains).
-func obtainCertificate(req issueRequest) (*certificate.Resource, error) {
+func ObtainCertificate(req IssueRequest) (*certificate.Resource, error) {
 	client, _, err := ensureACMEAccount(req)
 	if err != nil {
 		return nil, err
@@ -71,7 +74,7 @@ func obtainCertificate(req issueRequest) (*certificate.Resource, error) {
 
 	// Set up the challenge solver.
 	if req.DNSProvider != "" {
-		provider, err := newDNSProvider(req.DNSProvider)
+		provider, err := NewDNSProvider(req.DNSProvider)
 		if err != nil {
 			return nil, err
 		}
@@ -104,7 +107,7 @@ func obtainCertificate(req issueRequest) (*certificate.Resource, error) {
 // requires a JWS with an embedded JWK, which makes every retry fail with:
 //
 //	400 malformed :: Unable to validate JWS :: No embedded JWK in JWS header
-func ensureACMEAccount(req issueRequest) (*lego.Client, *acmeUser, error) {
+func ensureACMEAccount(req IssueRequest) (*lego.Client, *acmeUser, error) {
 	user, err := loadACMEUser(req.AccountDir, req.Email)
 	if err != nil {
 		return nil, nil, err
@@ -132,7 +135,7 @@ func ensureACMEAccount(req issueRequest) (*lego.Client, *acmeUser, error) {
 
 // newACMEClient builds a lego client for the requested CA. The user's stored
 // registration (if any) determines whether requests are signed with a KID.
-func newACMEClient(req issueRequest, user *acmeUser) (*lego.Client, error) {
+func newACMEClient(req IssueRequest, user *acmeUser) (*lego.Client, error) {
 	config := lego.NewConfig(user)
 	config.CADirURL = caProduction
 	if req.Staging {
@@ -142,7 +145,7 @@ func newACMEClient(req issueRequest, user *acmeUser) (*lego.Client, error) {
 		config.CADirURL = req.cadirURL
 	}
 	config.Certificate.KeyType = certcrypto.EC256
-	config.UserAgent = "cert-tool/" + version
+	config.UserAgent = "cert-tool/" + buildinfo.Version
 	if req.httpClient != nil {
 		config.HTTPClient = req.httpClient
 	}
@@ -162,11 +165,11 @@ func newACMEClient(req issueRequest, user *acmeUser) (*lego.Client, error) {
 // An empty e-mail is allowed: the account is simply registered without a
 // contact address (the ACME CA cannot send expiry reminders then).
 func loadACMEUser(dir, email string) (*acmeUser, error) {
-	if err := ensureDir(dir, 0700); err != nil {
+	if err := sysutil.EnsureDir(dir, 0700); err != nil {
 		return nil, err
 	}
 
-	key, err := loadOrCreateAccountKey(dir)
+	key, err := LoadOrCreateAccountKey(dir)
 	if err != nil {
 		return nil, err
 	}
@@ -176,12 +179,12 @@ func loadACMEUser(dir, email string) (*acmeUser, error) {
 	return user, nil
 }
 
-// loadOrCreateAccountKey reads the account key, creating an ECDSA P-256 key on
+// LoadOrCreateAccountKey reads the account key, creating an ECDSA P-256 key on
 // first use. The key identifies the ACME account — losing it loses the account.
-func loadOrCreateAccountKey(dir string) (crypto.PrivateKey, error) {
-	keyPath := filepath.Join(dir, accountKeyFile)
+func LoadOrCreateAccountKey(dir string) (crypto.PrivateKey, error) {
+	keyPath := filepath.Join(dir, AccountKeyFile)
 
-	if data, err := readFilePrivileged(keyPath); err == nil {
+	if data, err := sysutil.ReadFilePrivileged(keyPath); err == nil {
 		block, _ := pem.Decode(data)
 		if block == nil {
 			return nil, fmt.Errorf("cannot decode account key %s", keyPath)
@@ -204,14 +207,14 @@ func loadOrCreateAccountKey(dir string) (crypto.PrivateKey, error) {
 		return nil, err
 	}
 	pemData := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})
-	if err := writePrivilegedFile(keyPath, pemData, 0600); err != nil {
+	if err := sysutil.WritePrivilegedFile(keyPath, pemData, 0600); err != nil {
 		return nil, fmt.Errorf("cannot store account key: %w", err)
 	}
 	return key, nil
 }
 
 func loadACMERegistration(dir string) *registration.Resource {
-	data, err := readFilePrivileged(filepath.Join(dir, accountRegFile))
+	data, err := sysutil.ReadFilePrivileged(filepath.Join(dir, accountRegFile))
 	if err != nil {
 		return nil
 	}
@@ -230,7 +233,7 @@ func saveACMERegistration(dir string, reg *registration.Resource) error {
 	if err != nil {
 		return err
 	}
-	return writePrivilegedFile(filepath.Join(dir, accountRegFile), data, 0600)
+	return sysutil.WritePrivilegedFile(filepath.Join(dir, accountRegFile), data, 0600)
 }
 
 // ==========================================
@@ -253,14 +256,14 @@ func (w *webrootProvider) challengePath(token string) string {
 }
 
 func (w *webrootProvider) Present(domain, token, keyAuth string) error {
-	if err := ensureDir(filepath.Dir(w.challengePath(token)), 0755); err != nil {
+	if err := sysutil.EnsureDir(filepath.Dir(w.challengePath(token)), 0755); err != nil {
 		return err
 	}
-	return writePrivilegedFile(w.challengePath(token), []byte(keyAuth), 0644)
+	return sysutil.WritePrivilegedFile(w.challengePath(token), []byte(keyAuth), 0644)
 }
 
 func (w *webrootProvider) CleanUp(domain, token, keyAuth string) error {
-	_ = removePrivilegedFile(w.challengePath(token))
+	_ = sysutil.RemovePrivilegedFile(w.challengePath(token))
 	return nil
 }
 
@@ -272,9 +275,9 @@ func (w *webrootProvider) Timeout() (time.Duration, time.Duration) {
 // Certificate metadata & inspection
 // ==========================================
 
-// certMeta is stored next to each certificate so that unattended renewal knows
+// CertMeta is stored next to each certificate so that unattended renewal knows
 // exactly how the certificate was obtained.
-type certMeta struct {
+type CertMeta struct {
 	Domain      string    `json:"domain"`
 	SANs        []string  `json:"sans,omitempty"`
 	DNSProvider string    `json:"dns_provider,omitempty"` // empty = HTTP-01
@@ -283,41 +286,41 @@ type certMeta struct {
 	CertURL     string    `json:"cert_url,omitempty"`
 }
 
-func metaPath(certDir, domain string) string {
-	return filepath.Join(certDir, certBaseName(domain)+".meta.json")
+func MetaPath(certDir, domain string) string {
+	return filepath.Join(certDir, nginx.CertBaseName(domain)+".meta.json")
 }
 
-func loadCertMeta(certDir, domain string) *certMeta {
-	data, err := readFilePrivileged(metaPath(certDir, domain))
+func LoadCertMeta(certDir, domain string) *CertMeta {
+	data, err := sysutil.ReadFilePrivileged(MetaPath(certDir, domain))
 	if err != nil {
 		return nil
 	}
-	meta := &certMeta{}
+	meta := &CertMeta{}
 	if err := json.Unmarshal(data, meta); err != nil {
 		return nil
 	}
 	return meta
 }
 
-func saveCertMeta(certDir string, meta *certMeta) error {
+func SaveCertMeta(certDir string, meta *CertMeta) error {
 	data, err := json.MarshalIndent(meta, "", "  ")
 	if err != nil {
 		return err
 	}
-	return writePrivilegedFile(metaPath(certDir, meta.Domain), data, 0644)
+	return sysutil.WritePrivilegedFile(MetaPath(certDir, meta.Domain), data, 0644)
 }
 
-// certNotAfter returns the expiry time of a stored certificate.
-func certNotAfter(certPath string) (*time.Time, error) {
-	data, err := readFilePrivileged(certPath)
+// CertNotAfter returns the expiry time of a stored certificate.
+func CertNotAfter(certPath string) (*time.Time, error) {
+	data, err := sysutil.ReadFilePrivileged(certPath)
 	if err != nil {
 		return nil, err
 	}
-	return certPEMExpiry(data)
+	return CertPEMExpiry(data)
 }
 
-// certPEMExpiry parses the first certificate in a PEM bundle.
-func certPEMExpiry(pemData []byte) (*time.Time, error) {
+// CertPEMExpiry parses the first certificate in a PEM bundle.
+func CertPEMExpiry(pemData []byte) (*time.Time, error) {
 	block, _ := pem.Decode(pemData)
 	if block == nil {
 		return nil, fmt.Errorf("no PEM data found")

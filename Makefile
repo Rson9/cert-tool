@@ -1,6 +1,7 @@
 BINARY   := cert
+PKG      := ./cmd/cert
 VERSION  ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
-LDFLAGS  := -s -w -X main.version=$(VERSION)
+LDFLAGS  := -s -w -X github.com/Rson9/cert-tool/internal/buildinfo.Version=$(VERSION)
 GOFLAGS  := -trimpath
 INSTALL_DIR ?= /usr/local/bin
 
@@ -11,15 +12,15 @@ PLATFORMS := linux/amd64 linux/arm64 darwin/amd64 darwin/arm64
 
 # Build the binary for the current platform
 build:
-	go build $(GOFLAGS) -ldflags "$(LDFLAGS)" -o $(BINARY) .
+	go build $(GOFLAGS) -ldflags "$(LDFLAGS)" -o $(BINARY) $(PKG)
 
 # Cross-compile Linux x86_64
 linux:
-	GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build $(GOFLAGS) -ldflags "$(LDFLAGS)" -o $(BINARY)-linux .
+	GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build $(GOFLAGS) -ldflags "$(LDFLAGS)" -o $(BINARY)-linux $(PKG)
 
 # Cross-compile Linux ARM64
 linux-arm:
-	GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build $(GOFLAGS) -ldflags "$(LDFLAGS)" -o $(BINARY)-linux-arm64 .
+	GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build $(GOFLAGS) -ldflags "$(LDFLAGS)" -o $(BINARY)-linux-arm64 $(PKG)
 
 # Build every release artifact into dist/ (used by CI and install.sh)
 release: clean
@@ -28,7 +29,7 @@ release: clean
 		os=$${platform%/*}; arch=$${platform#*/}; \
 		out=dist/$(BINARY)-$$os-$$arch; \
 		echo "building $$out ($(VERSION))"; \
-		GOOS=$$os GOARCH=$$arch CGO_ENABLED=0 go build $(GOFLAGS) -ldflags "$(LDFLAGS)" -o $$out . || exit 1; \
+		GOOS=$$os GOARCH=$$arch CGO_ENABLED=0 go build $(GOFLAGS) -ldflags "$(LDFLAGS)" -o $$out $(PKG) || exit 1; \
 	done
 	@cd dist && (shasum -a 256 $(BINARY)-* > checksums.txt 2>/dev/null || sha256sum $(BINARY)-* > checksums.txt)
 	@ls -l dist
@@ -48,7 +49,7 @@ vet:
 
 # Format source code
 fmt:
-	gofmt -w *.go
+	go fmt ./...
 
 # Remove build artifacts
 clean:

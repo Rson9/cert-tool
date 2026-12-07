@@ -19,7 +19,7 @@ jobs:
 
       - name: Check formatting
         run: |
-          fmt_out="$(gofmt -l *.go)"
+          fmt_out="$(gofmt -l $(find cmd internal -name '*.go'))"
           if [ -n "$fmt_out" ]; then
             echo "The following files are not gofmt-formatted:"
             echo "$fmt_out"

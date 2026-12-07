@@ -1,15 +1,23 @@
-package main
+package acme
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"io"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"sync"
 	"testing"
+	"time"
 )
 
 // The happy path must work with zero configuration: an empty e-mail is
@@ -24,7 +32,7 @@ func TestLoadACMEUserWithoutEmail(t *testing.T) {
 	if user.GetPrivateKey() == nil {
 		t.Fatal("account key was not created")
 	}
-	keyPath := filepath.Join(dir, accountKeyFile)
+	keyPath := filepath.Join(dir, AccountKeyFile)
 	if _, err := os.Stat(keyPath); err != nil {
 		t.Fatalf("account key file missing: %v", err)
 	}
@@ -49,7 +57,7 @@ func TestLoadACMEUserWithoutEmail(t *testing.T) {
 func TestACMEAccountRegisteredOnlyOnce(t *testing.T) {
 	server, mock := newMockACMEServer(t)
 	accountDir := filepath.Join(t.TempDir(), "account")
-	req := issueRequest{
+	req := IssueRequest{
 		Email:      "admin@example.com",
 		AccountDir: accountDir,
 		cadirURL:   server.URL + "/directory",
@@ -247,4 +255,69 @@ func writeMockJSON(t *testing.T, w http.ResponseWriter, status int, body any) {
 	if err := json.NewEncoder(w).Encode(body); err != nil {
 		t.Errorf("encode mock response: %v", err)
 	}
+}
+
+// ---- certificate metadata / expiry ----
+
+func TestCertPEMExpiry(t *testing.T) {
+	pemData := generateTestCert(t, time.Now().Add(90*24*time.Hour))
+
+	expiry, err := CertPEMExpiry(pemData)
+	if err != nil {
+		t.Fatalf("CertPEMExpiry failed: %v", err)
+	}
+	if time.Until(*expiry) <= 89*24*time.Hour {
+		t.Errorf("parsed expiry %v is too far in the future", expiry)
+	}
+
+	if _, err := CertPEMExpiry([]byte("garbage")); err == nil {
+		t.Error("CertPEMExpiry should fail on garbage input")
+	}
+}
+
+func TestCertMetaRoundtrip(t *testing.T) {
+	dir := t.TempDir()
+	meta := &CertMeta{
+		Domain:      "*.example.com",
+		SANs:        []string{"www.example.com"},
+		DNSProvider: "cloudflare",
+		IssuedAt:    time.Now().UTC().Truncate(time.Second),
+	}
+
+	if err := SaveCertMeta(dir, meta); err != nil {
+		t.Fatalf("SaveCertMeta failed: %v", err)
+	}
+	// The wildcard must round-trip through its filesystem-safe name.
+	if _, err := os.Stat(MetaPath(dir, "_wildcard.example.com")); err != nil {
+		t.Errorf("meta file not found under filesystem-safe name: %v", err)
+	}
+
+	loaded := LoadCertMeta(dir, meta.Domain)
+	if loaded == nil {
+		t.Fatal("LoadCertMeta returned nil")
+	}
+	if loaded.Domain != meta.Domain || loaded.DNSProvider != "cloudflare" {
+		t.Errorf("meta round-trip mismatch: %+v", loaded)
+	}
+}
+
+// generateTestCert creates a self-signed certificate PEM valid until notAfter.
+func generateTestCert(t *testing.T, notAfter time.Time) []byte {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: "test.example.com"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     notAfter,
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
 }

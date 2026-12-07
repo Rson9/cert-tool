@@ -1,12 +1,61 @@
-package main
+package nginx
 
 import (
 	"fmt"
+	"os"
 	"os/exec"
 	"regexp"
 	"strconv"
 	"strings"
+	"text/template"
+
+	"github.com/Rson9/cert-tool/internal/sysutil"
 )
+
+// ManagedMarker marks nginx configs created by this tool. Only files with this
+// marker are ever modified or deleted by "cert apply --prune".
+const ManagedMarker = "Managed by cert-tool"
+
+// CertBaseName maps a domain to a filesystem-safe name (wildcards included).
+func CertBaseName(domain string) string {
+	return strings.ReplaceAll(domain, "*", "_wildcard")
+}
+
+// RenderToFile renders a template into a temp file and copies it to destPath
+// with safe permissions.
+func RenderToFile(name, tmplBody, destPath string, data interface{}) error {
+	tmpl, err := template.New(name).Parse(tmplBody)
+	if err != nil {
+		return fmt.Errorf("template error: %w", err)
+	}
+
+	tmp, err := os.CreateTemp("", "cert-tool-*.conf")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+
+	if err := tmpl.Execute(tmp, data); err != nil {
+		tmp.Close()
+		return err
+	}
+	tmp.Close()
+	return sysutil.WritePrivilegedFile(destPath, mustReadFile(tmp.Name()), 0644)
+}
+
+func mustReadFile(path string) []byte {
+	data, _ := os.ReadFile(path)
+	return data
+}
+
+// ConfigDump returns the fully expanded nginx configuration (`nginx -T`).
+func ConfigDump() (string, error) {
+	nginxBin, err := sysutil.FindNginx()
+	if err != nil {
+		return "", err
+	}
+	return sysutil.RunPrivilegedOutput(nginxBin, "-T")
+}
 
 // ==========================================
 // Nginx templates & data structures
@@ -22,7 +71,7 @@ type NginxConfig struct {
 	ListenSSL   string // TLS listen directives (adapted to the installed nginx version)
 }
 
-const nginxTemplate = `# Managed by cert-tool. Manual changes may be overwritten by "cert add".
+const NginxTemplate = `# Managed by cert-tool. Manual changes may be overwritten by "cert add".
 # Site: {{.FullDomain}}
 
 server {
@@ -81,7 +130,7 @@ type ChallengeConfig struct {
 	DefaultServer string // " default_server" or ""
 }
 
-const challengeTemplate = `# Managed by cert-tool. Shared ACME HTTP-01 challenge endpoint.
+const ChallengeTemplate = `# Managed by cert-tool. Shared ACME HTTP-01 challenge endpoint.
 server {
     listen 80{{.DefaultServer}};
     server_name _;
@@ -96,18 +145,18 @@ server {
 }
 `
 
-// upgradeMapTemplate defines a shared map used by every site config so that
+// UpgradeMapTemplate defines a shared map used by every site config so that
 // WebSocket upgrades work while ordinary HTTP requests get "close".
-const upgradeMapTemplate = `# Managed by cert-tool. Shared WebSocket "Connection" header map.
+const UpgradeMapTemplate = `# Managed by cert-tool. Shared WebSocket "Connection" header map.
 map $http_upgrade $cert_tool_connection_upgrade {
     default upgrade;
     ''      close;
 }
 `
 
-// sslListenDirective returns the TLS listen block matching the installed nginx
+// SSLListenDirective returns the TLS listen block matching the installed nginx
 // version: nginx >= 1.25.1 deprecates "listen ... http2" in favour of "http2 on;".
-func sslListenDirective() string {
+func SSLListenDirective() string {
 	if major, minor, patch, err := nginxVersion(); err == nil {
 		if major > 1 || (major == 1 && (minor > 25 || (minor == 25 && patch >= 1))) {
 			return "listen 443 ssl;\n    http2 on;"
@@ -119,7 +168,7 @@ func sslListenDirective() string {
 
 // nginxVersion parses the installed nginx version (nginx prints it to stderr).
 func nginxVersion() (major, minor, patch int, err error) {
-	nginxBin, ferr := findNginx()
+	nginxBin, ferr := sysutil.FindNginx()
 	if ferr != nil {
 		return 0, 0, 0, ferr
 	}
@@ -147,8 +196,8 @@ var (
 	emailPattern    = regexp.MustCompile(`^[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}$`)
 )
 
-// validDomainLike reports whether s is a safe, syntactically valid (sub)domain.
-func validDomainLike(s string) bool {
+// ValidDomainLike reports whether s is a safe, syntactically valid (sub)domain.
+func ValidDomainLike(s string) bool {
 	s = strings.ToLower(strings.TrimSpace(s))
 	if s == "" || len(s) > 253 {
 		return false
@@ -156,30 +205,30 @@ func validDomainLike(s string) bool {
 	return domainPattern.MatchString(s)
 }
 
-// validDomainSpec validates a site domain, allowing a leading "*." wildcard
+// ValidDomainSpec validates a site domain, allowing a leading "*." wildcard
 // (which requires DNS-01 and is enforced elsewhere).
-func validDomainSpec(s string) bool {
+func ValidDomainSpec(s string) bool {
 	s = strings.ToLower(strings.TrimSpace(s))
 	if strings.HasPrefix(s, "*.") {
 		s = strings.TrimPrefix(s, "*.")
 	}
-	return validDomainLike(s)
+	return ValidDomainLike(s)
 }
 
-// validUpstream reports whether the upstream URL is safe to embed in the
+// ValidUpstream reports whether the upstream URL is safe to embed in the
 // generated nginx config (no whitespace, quotes, semicolons or braces).
-func validUpstream(s string) bool {
+func ValidUpstream(s string) bool {
 	return upstreamPattern.MatchString(s)
 }
 
-// validEmail reports whether s looks like a usable e-mail address.
-func validEmail(s string) bool {
+// ValidEmail reports whether s looks like a usable e-mail address.
+func ValidEmail(s string) bool {
 	return emailPattern.MatchString(s)
 }
 
-// parseDomain expands a short subdomain against the configured base domain and
+// ParseDomain expands a short subdomain against the configured base domain and
 // returns both the subdomain label and the fully qualified domain name.
-func parseDomain(inputDomain, baseDomain string) (subdomain string, fullDomain string) {
+func ParseDomain(inputDomain, baseDomain string) (subdomain string, fullDomain string) {
 	inputDomain = strings.ToLower(strings.TrimSpace(inputDomain))
 	baseDomain = strings.ToLower(strings.TrimSpace(baseDomain))
 	if strings.Contains(inputDomain, ".") {
@@ -201,9 +250,9 @@ func parseDomain(inputDomain, baseDomain string) (subdomain string, fullDomain s
 	return subdomain, fullDomain
 }
 
-// resolveUpstream builds the upstream proxy target from the given options.
+// ResolveUpstream builds the upstream proxy target from the given options.
 // Supported forms: "host[:port]", "http(s)://host[:port][/path]" and "unix:/path/to.sock".
-func resolveUpstream(port int, customUpstream string, defaultPort int) string {
+func ResolveUpstream(port int, customUpstream string, defaultPort int) string {
 	if customUpstream != "" {
 		if strings.HasPrefix(customUpstream, "unix:") || strings.HasPrefix(customUpstream, "http://") || strings.HasPrefix(customUpstream, "https://") {
 			return customUpstream
@@ -265,10 +314,10 @@ func listenIsPort80(arg string) bool {
 	return true // bare address: listen 0.0.0.0;  → default port 80
 }
 
-// hasDefaultServerOnPort80 reports whether any config file other than
+// HasDefaultServerOnPort80 reports whether any config file other than
 // ignoreFile already claims the port 80 default_server. Claiming it twice
 // makes nginx refuse to start, so our challenge endpoint must back off.
-func hasDefaultServerOnPort80(dump, ignoreFile string) bool {
+func HasDefaultServerOnPort80(dump, ignoreFile string) bool {
 	listenRe := regexp.MustCompile(`(?m)^\s*listen\s+([^;]+);`)
 	for path, content := range nginxConfigSections(dump) {
 		if path == ignoreFile {
@@ -292,16 +341,16 @@ func hasDefaultServerOnPort80(dump, ignoreFile string) bool {
 	return false
 }
 
-// findServerNameConflict returns the config file that already serves the given
+// FindServerNameConflict returns the config file that already serves the given
 // domain (exact or wildcard match), ignoring tool-managed files. HTTP-01
 // challenges for such domains would hit that server block and fail.
-func findServerNameConflict(dump, domain, ignoreFile string) string {
+func FindServerNameConflict(dump, domain, ignoreFile string) string {
 	nameRe := regexp.MustCompile(`(?m)^\s*server_name\s+([^;]+);`)
 	for path, content := range nginxConfigSections(dump) {
 		if path == ignoreFile {
 			continue
 		}
-		if strings.Contains(content, managedMarker) {
+		if strings.Contains(content, ManagedMarker) {
 			continue // our own site configs
 		}
 		for _, match := range nameRe.FindAllStringSubmatch(content, -1) {
@@ -322,8 +371,8 @@ func findServerNameConflict(dump, domain, ignoreFile string) string {
 	return ""
 }
 
-// confDirIsIncluded reports whether the tool's config directory is actually
+// ConfDirIsIncluded reports whether the tool's config directory is actually
 // loaded by the running nginx configuration.
-func confDirIsIncluded(dump, probePath string) bool {
+func ConfDirIsIncluded(dump, probePath string) bool {
 	return strings.Contains(dump, probePath)
 }

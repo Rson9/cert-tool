@@ -1,17 +1,12 @@
-package main
+package command
 
 import (
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
-	"crypto/x509"
-	"crypto/x509/pkix"
-	"encoding/pem"
-	"math/big"
 	"os"
 	"path/filepath"
 	"testing"
-	"time"
+
+	"github.com/Rson9/cert-tool/internal/config"
+	"github.com/Rson9/cert-tool/internal/site"
 )
 
 func writeConf(t *testing.T, dir, name, content string) {
@@ -21,9 +16,9 @@ func writeConf(t *testing.T, dir, name, content string) {
 	}
 }
 
-func testConfig(t *testing.T) *Config {
+func testConfig(t *testing.T) *config.Config {
 	t.Helper()
-	return &Config{
+	return &config.Config{
 		CertDir:      t.TempDir(),
 		NginxConfDir: t.TempDir(),
 		WebrootDir:   t.TempDir(),
@@ -80,11 +75,11 @@ sites:
 	if err != nil {
 		t.Fatalf("loadManifest failed: %v", err)
 	}
-	cfg := &Config{BaseDomain: m.BaseDomain, Email: m.Email, DefaultPort: 8080}
+	cfg := &config.Config{BaseDomain: m.BaseDomain, Email: m.Email, DefaultPort: 8080}
 	seen := map[string]bool{}
 	duplicate := false
 	for i := range m.Sites {
-		if err := m.Sites[i].normalize(cfg); err != nil {
+		if err := m.Sites[i].Normalize(cfg); err != nil {
 			t.Fatalf("normalize failed: %v", err)
 		}
 		if seen[m.Sites[i].Domain] {
@@ -112,7 +107,7 @@ func TestBuildPlan(t *testing.T) {
 	manifest := &Manifest{
 		Email:      "admin@example.com",
 		BaseDomain: "example.com",
-		Sites: []SiteSpec{
+		Sites: []site.SiteSpec{
 			{Domain: "api", Port: 9999},             // unchanged
 			{Domain: "foo.bar.com", Port: 5000},     // create
 			{Domain: "new.example.com", Port: 8080}, // create
@@ -121,7 +116,7 @@ func TestBuildPlan(t *testing.T) {
 
 	cfg.DefaultPort = 8080
 	for i := range manifest.Sites {
-		if err := manifest.Sites[i].normalize(cfg); err != nil {
+		if err := manifest.Sites[i].Normalize(cfg); err != nil {
 			t.Fatalf("normalize failed: %v", err)
 		}
 	}
@@ -151,8 +146,8 @@ func TestCurrentManagedSitesIgnoresUnmanaged(t *testing.T) {
 		"server {\n    server_name a.example.com;\n    location / { proxy_pass http://127.0.0.1:1; }\n}\n")
 	writeConf(t, cfg.NginxConfDir, "other.conf",
 		"server {\n    server_name b.example.com;\n    location / { proxy_pass http://127.0.0.1:2; }\n}\n")
-	writeConf(t, cfg.NginxConfDir, challengeConfName, "server {}\n")
-	writeConf(t, cfg.NginxConfDir, mapConfName, "map $http_upgrade $x {}\n")
+	writeConf(t, cfg.NginxConfDir, config.ChallengeConfName, "server {}\n")
+	writeConf(t, cfg.NginxConfDir, config.MapConfName, "map $http_upgrade $x {}\n")
 
 	sites, err := currentManagedSites(cfg)
 	if err != nil {
@@ -164,67 +159,4 @@ func TestCurrentManagedSitesIgnoresUnmanaged(t *testing.T) {
 	if _, ok := sites["a.example.com"]; !ok {
 		t.Errorf("managed site missing: %v", sites)
 	}
-}
-
-func TestCertPEMExpiry(t *testing.T) {
-	pemData := generateTestCert(t, time.Now().Add(90*24*time.Hour))
-
-	expiry, err := certPEMExpiry(pemData)
-	if err != nil {
-		t.Fatalf("certPEMExpiry failed: %v", err)
-	}
-	if time.Until(*expiry) <= 89*24*time.Hour {
-		t.Errorf("parsed expiry %v is too far in the future", expiry)
-	}
-
-	if _, err := certPEMExpiry([]byte("garbage")); err == nil {
-		t.Error("certPEMExpiry should fail on garbage input")
-	}
-}
-
-func TestCertMetaRoundtrip(t *testing.T) {
-	dir := t.TempDir()
-	meta := &certMeta{
-		Domain:      "*.example.com",
-		SANs:        []string{"www.example.com"},
-		DNSProvider: "cloudflare",
-		IssuedAt:    time.Now().UTC().Truncate(time.Second),
-	}
-
-	if err := saveCertMeta(dir, meta); err != nil {
-		t.Fatalf("saveCertMeta failed: %v", err)
-	}
-	// The wildcard must round-trip through its filesystem-safe name.
-	if _, err := os.Stat(metaPath(dir, "_wildcard.example.com")); err != nil {
-		t.Errorf("meta file not found under filesystem-safe name: %v", err)
-	}
-
-	loaded := loadCertMeta(dir, meta.Domain)
-	if loaded == nil {
-		t.Fatal("loadCertMeta returned nil")
-	}
-	if loaded.Domain != meta.Domain || loaded.DNSProvider != "cloudflare" {
-		t.Errorf("meta round-trip mismatch: %+v", loaded)
-	}
-}
-
-// generateTestCert creates a self-signed certificate PEM valid until notAfter.
-func generateTestCert(t *testing.T, notAfter time.Time) []byte {
-	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	tmpl := &x509.Certificate{
-		SerialNumber: big.NewInt(1),
-		Subject:      pkix.Name{CommonName: "test.example.com"},
-		NotBefore:    time.Now().Add(-time.Hour),
-		NotAfter:     notAfter,
-		KeyUsage:     x509.KeyUsageDigitalSignature,
-	}
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
 }
