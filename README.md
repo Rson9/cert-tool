@@ -209,6 +209,8 @@ sudo --preserve-env=CLOUDFLARE_DNS_API_TOKEN cert add '*.example.com' --dns clou
 > [!NOTE]
 > The `manual` provider works with any DNS host but is interactive, so it can only be used for initial issuance. Pair it with an API-backed provider for unattended renewal, or renew manually with `cert renew --force`.
 
+On first DNS-01 issuance the provider credentials currently set in the environment are saved to `/etc/cert-tool/env` (mode `600`) so the daily renewal job can authenticate without your shell environment.
+
 ## How It Works
 
 1. **ACME account** — on first issuance an ECDSA account key is generated at `/etc/cert-tool/account/account.key` and registered with Let's Encrypt. Back this key up.
@@ -228,6 +230,7 @@ Files written by the tool:
 | `/etc/nginx/ssl/<domain>.pem` / `.key` | Certificate / private key (mode `600`) |
 | `/etc/nginx/ssl/<domain>.meta.json` | Issuance metadata used by renewal |
 | `/etc/cert-tool/account/account.key` | ACME account key (back this up) |
+| `/etc/cert-tool/env` | Saved DNS-01 provider credentials for renewal (mode `600`) |
 | `/etc/cert-tool/config.json` | Tool configuration |
 | `/etc/cron.d/cert-tool` | Daily renewal job |
 

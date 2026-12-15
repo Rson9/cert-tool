@@ -1,6 +1,10 @@
 package nginx
 
-import "testing"
+import (
+	"strings"
+	"testing"
+	"text/template"
+)
 
 func TestParseDomain(t *testing.T) {
 	cases := []struct {
@@ -92,5 +96,52 @@ func TestCertBaseName(t *testing.T) {
 		if got := CertBaseName(input); got != want {
 			t.Errorf("CertBaseName(%q) = %q, want %q", input, got, want)
 		}
+	}
+}
+
+func TestSiteTemplateServerNamesAndIPv6(t *testing.T) {
+	tmpl := template.Must(template.New("site").Parse(NginxTemplate))
+	render := func(data NginxConfig) string {
+		var buf strings.Builder
+		if err := tmpl.Execute(&buf, data); err != nil {
+			t.Fatal(err)
+		}
+		return buf.String()
+	}
+
+	out := render(NginxConfig{
+		FullDomain:  "api.example.com",
+		ServerNames: "api.example.com www.example.com",
+		CertPath:    "/etc/nginx/ssl/api.example.com.pem",
+		KeyPath:     "/etc/nginx/ssl/api.example.com.key",
+		UpstreamURL: "http://127.0.0.1:8080",
+		WebrootDir:  "/var/www/cert-challenge",
+		ListenSSL:   "listen 443 ssl;",
+		IPv6:        true,
+	})
+	if !strings.Contains(out, "server_name api.example.com www.example.com;") {
+		t.Errorf("SANs missing from server_name:\n%s", out)
+	}
+	if !strings.Contains(out, "listen [::]:80;") {
+		t.Errorf("IPv6 HTTP listener missing:\n%s", out)
+	}
+
+	out = render(NginxConfig{
+		FullDomain:  "api.example.com",
+		ServerNames: "api.example.com",
+		ListenSSL:   SSLListenDirectiveFor(false),
+		IPv6:        false,
+	})
+	if strings.Contains(out, "[::]") {
+		t.Errorf("IPv6 listeners must be omitted when IPv6 is disabled:\n%s", out)
+	}
+}
+
+func TestSSLListenDirectiveFor(t *testing.T) {
+	if got := SSLListenDirectiveFor(false); strings.Contains(got, "[::]") {
+		t.Errorf("ipv4-only directive contains IPv6 listener: %q", got)
+	}
+	if got := SSLListenDirectiveFor(true); !strings.Contains(got, "listen [::]:443") {
+		t.Errorf("IPv6 directive missing [::]:443 listener: %q", got)
 	}
 }

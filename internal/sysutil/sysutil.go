@@ -108,9 +108,10 @@ func EnsureDir(dir string, mode os.FileMode) error {
 }
 
 func WritePrivilegedFile(path string, data []byte, mode os.FileMode) error {
-	// Try a direct write first, fall back to sudo for root-owned locations.
-	if err := os.WriteFile(path, data, mode); err == nil {
-		_ = os.Chmod(path, mode)
+	// Prefer an atomic write in the target directory so readers (and nginx)
+	// never observe a half-written file. Fall back to sudo for root-owned
+	// locations.
+	if err := atomicWriteFile(path, data, mode); err == nil {
 		return nil
 	}
 
@@ -125,10 +126,43 @@ func WritePrivilegedFile(path string, data []byte, mode os.FileMode) error {
 	}
 	tmp.Close()
 
-	if err := RunPrivileged("cp", tmp.Name(), path); err != nil {
+	remoteTmp := fmt.Sprintf("%s.cert-tool-%d.tmp", path, os.Getpid())
+	if err := RunPrivileged("cp", tmp.Name(), remoteTmp); err != nil {
 		return err
 	}
-	return RunPrivileged("chmod", fmt.Sprintf("%o", mode), path)
+	if err := RunPrivileged("chmod", fmt.Sprintf("%o", mode), remoteTmp); err != nil {
+		_ = RunPrivileged("rm", "-f", remoteTmp)
+		return err
+	}
+	if err := RunPrivileged("mv", "-f", remoteTmp, path); err != nil {
+		_ = RunPrivileged("rm", "-f", remoteTmp)
+		return err
+	}
+	return nil
+}
+
+// atomicWriteFile writes data to a temp file next to path and renames it into
+// place, preserving the requested permissions.
+func atomicWriteFile(path string, data []byte, mode os.FileMode) error {
+	dir := filepath.Dir(path)
+	tmp, err := os.CreateTemp(dir, ".cert-tool-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Chmod(mode); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmpName, path)
 }
 
 func ReadFilePrivileged(path string) ([]byte, error) {

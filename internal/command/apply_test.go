@@ -4,7 +4,9 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
+	"github.com/Rson9/cert-tool/internal/acme"
 	"github.com/Rson9/cert-tool/internal/config"
 	"github.com/Rson9/cert-tool/internal/site"
 )
@@ -158,5 +160,98 @@ func TestCurrentManagedSitesIgnoresUnmanaged(t *testing.T) {
 	}
 	if _, ok := sites["a.example.com"]; !ok {
 		t.Errorf("managed site missing: %v", sites)
+	}
+}
+
+func TestBuildPlanDetectsSpecChanges(t *testing.T) {
+	cfg := testConfig(t)
+	writeConf(t, cfg.NginxConfDir, "api.example.com.conf", "# Managed by cert-tool\n"+
+		"server {\n    server_name api.example.com;\n    location / { proxy_pass http://127.0.0.1:8080; }\n}\n")
+
+	// Matching site without SAN/provider/staging is unchanged.
+	manifest := &Manifest{
+		BaseDomain: "example.com",
+		Sites:      []site.SiteSpec{{Domain: "api", Port: 8080}},
+	}
+	for i := range manifest.Sites {
+		if err := manifest.Sites[i].Normalize(cfg); err != nil {
+			t.Fatal(err)
+		}
+	}
+	plan, err := buildPlan(cfg, manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.Unchanged) != 1 || len(plan.Update) != 0 {
+		t.Fatalf("base manifest should be unchanged, got update=%v unchanged=%v", plan.Update, plan.Unchanged)
+	}
+
+	// Changing SANs must trigger an update (the nginx config has no SAN yet).
+	withSAN := &Manifest{
+		BaseDomain: "example.com",
+		Sites:      []site.SiteSpec{{Domain: "api", Port: 8080, SANs: []string{"www.example.com"}}},
+	}
+	if err := withSAN.Sites[0].Normalize(cfg); err != nil {
+		t.Fatal(err)
+	}
+	plan, err = buildPlan(cfg, withSAN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.Update) != 1 {
+		t.Fatalf("SAN change must update, got %+v", plan)
+	}
+
+	// Changing DNS provider or staging must trigger an update even with the
+	// same domain, upstream and SANs.
+	if err := acme.SaveCertMeta(cfg.CertDir, &acme.CertMeta{
+		Domain: "api.example.com", DNSProvider: "cloudflare", Staging: false, IssuedAt: time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	withDNS := &Manifest{
+		BaseDomain: "example.com",
+		Sites:      []site.SiteSpec{{Domain: "api", Port: 8080, DNSProvider: "cloudflare"}},
+	}
+	if err := withDNS.Sites[0].Normalize(cfg); err != nil {
+		t.Fatal(err)
+	}
+	plan, err = buildPlan(cfg, withDNS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.Unchanged) != 1 {
+		t.Fatalf("matching DNS provider should be unchanged, got %+v", plan)
+	}
+	withStaging := &Manifest{
+		BaseDomain: "example.com",
+		Sites:      []site.SiteSpec{{Domain: "api", Port: 8080, DNSProvider: "cloudflare", Staging: true}},
+	}
+	if err := withStaging.Sites[0].Normalize(cfg); err != nil {
+		t.Fatal(err)
+	}
+	plan, err = buildPlan(cfg, withStaging)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.Update) != 1 {
+		t.Fatalf("staging change must update, got %+v", plan)
+	}
+}
+
+func TestCurrentManagedSitesReadsSANs(t *testing.T) {
+	cfg := testConfig(t)
+	writeConf(t, cfg.NginxConfDir, "api.example.com.conf", "# Managed by cert-tool\n"+
+		"server {\n    server_name api.example.com www.example.com;\n    location / { proxy_pass http://127.0.0.1:8080; }\n}\n")
+	sites, err := currentManagedSites(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, ok := sites["api.example.com"]
+	if !ok {
+		t.Fatalf("site missing: %+v", sites)
+	}
+	if !sameDomainList(state.SANs, []string{"www.example.com"}) {
+		t.Errorf("SANs = %v, want [www.example.com]", state.SANs)
 	}
 }

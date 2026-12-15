@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 
+	"github.com/Rson9/cert-tool/internal/acme"
 	"github.com/Rson9/cert-tool/internal/buildinfo"
 	"github.com/Rson9/cert-tool/internal/command"
 	"github.com/Rson9/cert-tool/internal/config"
@@ -39,6 +40,8 @@ func main() {
 	}
 
 	cfg, _ := config.LoadConfig()
+	// Pick up DNS provider credentials saved for unattended renewal.
+	config.LoadEnvFile()
 
 	switch commandName {
 	case "add":
@@ -124,6 +127,13 @@ func elevateIfNeeded() {
 	args := []string{"env"}
 	if cfgPath := os.Getenv("CERT_CONFIG"); cfgPath != "" {
 		args = append(args, "CERT_CONFIG="+cfgPath)
+	}
+	// sudo resets the environment; explicitly forward DNS provider
+	// credentials so DNS-01 issuance keeps working after re-exec.
+	for _, key := range acme.CredentialEnvKeys() {
+		if value, ok := os.LookupEnv(key); ok && value != "" {
+			args = append(args, key+"="+value)
+		}
 	}
 	args = append(args, self)
 	args = append(args, os.Args[1:]...)
