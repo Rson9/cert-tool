@@ -7,9 +7,14 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -18,12 +23,33 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+          cache: true
+          cache-dependency-path: go.sum
+
+      - name: Check formatting
+        run: |
+          fmt_out="$(gofmt -l $(find cmd internal -name '*.go'))"
+          if [ -n "$fmt_out" ]; then
+            echo "The following files are not gofmt-formatted:"
+            echo "$fmt_out"
+            exit 1
+          fi
 
       - name: Vet
         run: go vet ./...
 
+      - name: Test
+        run: go test -race ./...
+
       - name: Build release artifacts
         run: make release VERSION=${{ github.ref_name }}
+
+      - name: Verify artifacts
+        env:
+          VERSION: ${{ github.ref_name }}
+        run: |
+          (cd dist && sha256sum -c checksums.txt)
+          test "$(./dist/cert-linux-amd64 version)" = "cert ${VERSION}"
 
       - name: Upload release assets
         uses: softprops/action-gh-release@v2
