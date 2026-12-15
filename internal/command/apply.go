@@ -238,6 +238,11 @@ func (p *applyPlan) Empty() bool {
 	return len(p.Create) == 0 && len(p.Update) == 0 && len(p.Delete) == 0
 }
 
+// appliedChanges counts site-level changes that were committed.
+func appliedChanges(plan *applyPlan, removed int) int {
+	return len(plan.Create) + len(plan.Update) + removed
+}
+
 // print renders the plan as a human-readable summary.
 func (p *applyPlan) Print() {
 	for _, spec := range p.Create {
@@ -430,9 +435,15 @@ func HandleApply(args []string, cfg *config.Config) {
 		}
 	}
 
-	if failures == 0 {
-		if err := sysutil.ReloadNginx(); err != nil {
-			fmt.Printf("%s nginx reload failed: %v\n", ui.Yellow("Warning:"), err)
+	// Reload whenever at least one change was committed, even if some sites
+	// failed: the successful sites are on disk and must become active.
+	if appliedChanges(plan, removed) > 0 {
+		if err := testNginxConfig(); err != nil {
+			failures++
+			fmt.Printf("%s nginx config test failed after apply: %v\n", ui.Red("Error:"), err)
+		} else if err := sysutil.ReloadNginx(); err != nil {
+			failures++
+			fmt.Printf("%s nginx reload failed: %v\n", ui.Red("Error:"), err)
 		}
 	}
 

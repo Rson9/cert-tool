@@ -11,6 +11,7 @@ import (
 	"github.com/Rson9/cert-tool/internal/buildinfo"
 	"github.com/Rson9/cert-tool/internal/command"
 	"github.com/Rson9/cert-tool/internal/config"
+	"github.com/Rson9/cert-tool/internal/lock"
 	"github.com/Rson9/cert-tool/internal/sysutil"
 	"github.com/Rson9/cert-tool/internal/ui"
 )
@@ -28,6 +29,17 @@ var privilegedCommands = map[string]bool{
 	"update":    true,
 }
 
+// lockedCommands mutate certificates or nginx configuration and must be
+// serialized across processes (cron renewal vs. manual commands).
+var lockedCommands = map[string]bool{
+	"init":      true,
+	"add":       true,
+	"remove":    true,
+	"apply":     true,
+	"renew":     true,
+	"uninstall": true,
+}
+
 func main() {
 	if len(os.Args) < 2 {
 		showHelp()
@@ -42,6 +54,15 @@ func main() {
 	cfg, _ := config.LoadConfig()
 	// Pick up DNS provider credentials saved for unattended renewal.
 	config.LoadEnvFile()
+
+	if lockedCommands[commandName] && !isReadOnlyInvocation(commandName) {
+		fileLock, err := lock.Acquire(config.LockFilePath(), true)
+		if err != nil {
+			fmt.Printf("%s cannot acquire lock %s: %v\n", ui.Red("Error:"), config.LockFilePath(), err)
+			os.Exit(1)
+		}
+		defer fileLock.Release()
+	}
 
 	switch commandName {
 	case "add":
