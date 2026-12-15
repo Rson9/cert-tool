@@ -221,6 +221,8 @@ sudo --preserve-env=CLOUDFLARE_DNS_API_TOKEN cert add '*.example.com' --dns clou
 | `manual` | 无需凭证 —— 打印 TXT 记录并等待确认（交互式） |
 
 > `manual` 模式适配**任意** DNS 服务商，但需要交互操作，只适合首次签发；无人值守续期请改用带 API 的服务商，或手动执行 `cert renew --force`。
+
+首次 DNS-01 签发时，当前环境变量中的服务商凭证会自动保存到 `/etc/cert-tool/env`（权限 `600`），供每日续期任务使用，无需在 cron 中重复配置环境变量。
 ## 工作原理
 
 1. **ACME 账户** —— 首次签发时在 `/etc/cert-tool/account/account.key` 生成 ECDSA 账户密钥并注册到 Let's Encrypt。**该密钥即你的账户，请务必备份。**
@@ -240,6 +242,7 @@ sudo --preserve-env=CLOUDFLARE_DNS_API_TOKEN cert add '*.example.com' --dns clou
 | `/etc/nginx/ssl/<domain>.pem` / `.key` | 证书 / 私钥（权限 `600`） |
 | `/etc/nginx/ssl/<domain>.meta.json` | 签发元数据（续期使用） |
 | `/etc/cert-tool/account/account.key` | ACME 账户密钥（**请备份**） |
+| `/etc/cert-tool/env` | 已保存的 DNS-01 服务商凭证（权限 `600`） |
 | `/etc/cert-tool/config.json` | 工具配置 |
 | `/etc/cron.d/cert-tool` | 每日续期任务 |
 

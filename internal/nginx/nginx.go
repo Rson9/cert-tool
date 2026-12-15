@@ -2,6 +2,7 @@ package nginx
 
 import (
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"regexp"
@@ -64,11 +65,13 @@ func ConfigDump() (string, error) {
 // NginxConfig holds the data used to render the per-site Nginx config.
 type NginxConfig struct {
 	FullDomain  string
+	ServerNames string // primary domain plus any SANs
 	CertPath    string
 	KeyPath     string
 	UpstreamURL string
 	WebrootDir  string
 	ListenSSL   string // TLS listen directives (adapted to the installed nginx version)
+	IPv6        bool
 }
 
 const NginxTemplate = `# Managed by cert-tool. Manual changes may be overwritten by "cert add".
@@ -76,7 +79,8 @@ const NginxTemplate = `# Managed by cert-tool. Manual changes may be overwritten
 
 server {
     listen 80;
-    server_name {{.FullDomain}};
+{{if .IPv6}}    listen [::]:80;
+{{end}}    server_name {{.ServerNames}};
 
     # ACME HTTP-01 challenge (needed so certificate renewal keeps working)
     location /.well-known/acme-challenge/ {
@@ -90,7 +94,7 @@ server {
 
 server {
     {{.ListenSSL}}
-    server_name {{.FullDomain}};
+    server_name {{.ServerNames}};
 
     ssl_certificate     {{.CertPath}};
     ssl_certificate_key {{.KeyPath}};
@@ -128,12 +132,14 @@ server {
 type ChallengeConfig struct {
 	WebrootDir    string
 	DefaultServer string // " default_server" or ""
+	IPv6          bool
 }
 
 const ChallengeTemplate = `# Managed by cert-tool. Shared ACME HTTP-01 challenge endpoint.
 server {
     listen 80{{.DefaultServer}};
-    server_name _;
+{{if .IPv6}}    listen [::]:80{{.DefaultServer}};
+{{end}}    server_name _;
 
     location /.well-known/acme-challenge/ {
         root {{.WebrootDir}};
@@ -157,13 +163,47 @@ map $http_upgrade $cert_tool_connection_upgrade {
 // SSLListenDirective returns the TLS listen block matching the installed nginx
 // version: nginx >= 1.25.1 deprecates "listen ... http2" in favour of "http2 on;".
 func SSLListenDirective() string {
+	return SSLListenDirectiveFor(false)
+}
+
+// SSLListenDirectiveFor is SSLListenDirective with optional IPv6 listeners.
+func SSLListenDirectiveFor(ipv6 bool) string {
+	newSyntax := false
 	if major, minor, patch, err := nginxVersion(); err == nil {
 		if major > 1 || (major == 1 && (minor > 25 || (minor == 25 && patch >= 1))) {
-			return "listen 443 ssl;\n    http2 on;"
+			newSyntax = true
 		}
 	}
-	// Legacy syntax (nginx < 1.25.1), harmless if detection failed.
-	return "listen 443 ssl http2;"
+	if newSyntax {
+		lines := "listen 443 ssl;"
+		if ipv6 {
+			lines += "\n    listen [::]:443 ssl;"
+		}
+		return lines + "\n    http2 on;"
+	}
+	lines := "listen 443 ssl http2;"
+	if ipv6 {
+		lines += "\n    listen [::]:443 ssl http2;"
+	}
+	return lines
+}
+
+// IPv6Available reports whether the host kernel has IPv6 enabled. Generated
+// configs only add [::] listeners when IPv6 can actually bind.
+func IPv6Available() bool {
+	if data, err := os.ReadFile("/proc/sys/net/ipv6/conf/all/disable_ipv6"); err == nil {
+		return strings.TrimSpace(string(data)) == "0"
+	}
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return false
+	}
+	for _, addr := range addrs {
+		if ipNet, ok := addr.(*net.IPNet); ok && ipNet.IP.To4() == nil {
+			return true
+		}
+	}
+	return false
 }
 
 // nginxVersion parses the installed nginx version (nginx prints it to stderr).

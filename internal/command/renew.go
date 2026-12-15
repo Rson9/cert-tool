@@ -23,6 +23,12 @@ type renewalJob struct {
 	meta   *acme.CertMeta
 	expiry time.Time
 	result site.ProvisionResult
+
+	certPath, keyPath, metaPath string
+	oldCert, oldKey, oldMeta    []byte
+	certExisted, keyExisted     bool
+	metaExisted                 bool
+	wrote                       bool
 }
 
 // HandleRenew renews every managed certificate that is due. It is designed to
@@ -90,15 +96,20 @@ func HandleRenew(args []string, cfg *config.Config) {
 				return
 			}
 
-			certPath, keyPath := site.CertFilePaths(cfg.CertDir, job.meta.Domain)
-			if err := sysutil.WritePrivilegedFile(keyPath, resource.PrivateKey, 0600); err != nil {
+			// Snapshot the previous files so a failed write or nginx test can
+			// restore a working certificate pair.
+			job.snapshot(cfg)
+			if err := sysutil.WritePrivilegedFile(job.keyPath, resource.PrivateKey, 0600); err != nil {
+				job.restore()
 				job.result = site.ProvisionResult{Domain: job.meta.Domain, Err: err}
 				return
 			}
-			if err := sysutil.WritePrivilegedFile(certPath, resource.Certificate, 0644); err != nil {
+			if err := sysutil.WritePrivilegedFile(job.certPath, resource.Certificate, 0644); err != nil {
+				job.restore()
 				job.result = site.ProvisionResult{Domain: job.meta.Domain, Err: err}
 				return
 			}
+			job.wrote = true
 			job.meta.IssuedAt = time.Now().UTC()
 			job.meta.CertURL = resource.CertURL
 			_ = acme.SaveCertMeta(cfg.CertDir, job.meta)
@@ -111,6 +122,27 @@ func HandleRenew(args []string, cfg *config.Config) {
 	}
 	wg.Wait()
 
+	// Validate nginx with all renewed certificates in place before reloading.
+	// If the configuration is broken, restore every renewed pair so the server
+	// keeps serving the previous working certificates.
+	var renewed []*renewalJob
+	for i := range jobs {
+		if jobs[i].wrote {
+			renewed = append(renewed, &jobs[i])
+		}
+	}
+	if len(renewed) > 0 {
+		if err := testNginxConfig(); err != nil {
+			for _, job := range renewed {
+				job.restore()
+				job.wrote = false
+				job.result = site.ProvisionResult{Domain: job.meta.Domain, Err: err}
+			}
+		} else if err := sysutil.ReloadNginx(); err != nil {
+			fmt.Printf("%s nginx reload failed: %v\n", ui.Yellow("Warning:"), err)
+		}
+	}
+
 	failures := 0
 	for _, job := range jobs {
 		if job.result.Err != nil {
@@ -121,18 +153,58 @@ func HandleRenew(args []string, cfg *config.Config) {
 		}
 	}
 
-	if failures == 0 {
-		if err := sysutil.ReloadNginx(); err != nil {
-			fmt.Printf("%s nginx reload failed: %v\n", ui.Yellow("Warning:"), err)
-		}
-	}
-
 	if failures > 0 {
 		fmt.Printf("%s renewal finished with %d failure(s)\n", ui.Red(ui.Bold("❌")), failures)
 		os.Exit(1)
 	}
 	if !quiet {
 		fmt.Println(ui.Green(ui.Bold("✅ Renewal complete.")))
+	}
+}
+
+func testNginxConfig() error {
+	nginxBin, err := sysutil.FindNginx()
+	if err != nil {
+		return err
+	}
+	if out, err := sysutil.RunPrivilegedOutput(nginxBin, "-t"); err != nil {
+		return fmt.Errorf("nginx config test failed: %v\n%s", err, out)
+	}
+	return nil
+}
+
+// snapshot records the current certificate, key and metadata contents.
+func (job *renewalJob) snapshot(cfg *config.Config) {
+	job.certPath, job.keyPath = site.CertFilePaths(cfg.CertDir, job.meta.Domain)
+	job.metaPath = acme.MetaPath(cfg.CertDir, job.meta.Domain)
+	job.oldCert, job.certExisted = readIfExists(job.certPath)
+	job.oldKey, job.keyExisted = readIfExists(job.keyPath)
+	job.oldMeta, job.metaExisted = readIfExists(job.metaPath)
+}
+
+// restore puts back the files captured by snapshot.
+func (job *renewalJob) restore() {
+	restoreFile(job.certPath, job.oldCert, job.certExisted, 0644)
+	restoreFile(job.keyPath, job.oldKey, job.keyExisted, 0600)
+	restoreFile(job.metaPath, job.oldMeta, job.metaExisted, 0644)
+}
+
+func readIfExists(path string) ([]byte, bool) {
+	if _, err := os.Stat(path); err != nil {
+		return nil, false
+	}
+	data, err := sysutil.ReadFilePrivileged(path)
+	if err != nil {
+		return nil, false
+	}
+	return data, true
+}
+
+func restoreFile(path string, data []byte, existed bool, mode os.FileMode) {
+	if existed {
+		_ = sysutil.WritePrivilegedFile(path, data, mode)
+	} else {
+		_ = sysutil.RemovePrivilegedFile(path)
 	}
 }
 

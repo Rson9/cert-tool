@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -97,61 +98,92 @@ func ProvisionSite(cfg *config.Config, spec SiteSpec, accountDir string) Provisi
 
 	confPath := SiteConfPath(cfg, spec.Domain)
 	certPath, keyPath := CertFilePaths(cfg.CertDir, spec.Domain)
+	metaPath := acme.MetaPath(cfg.CertDir, spec.Domain)
 
 	existed := false
 	if _, err := os.Stat(confPath); err == nil {
 		existed = true
 	}
 
-	// 1. Issue (or re-issue) the certificate.
-	fmt.Printf("   [%s] requesting certificate...\n", spec.Domain)
-	resource, err := acme.ObtainCertificate(acme.IssueRequest{
-		Domains:     append([]string{spec.Domain}, spec.SANs...),
-		DNSProvider: spec.DNSProvider,
-		WebrootDir:  cfg.WebrootDir,
-		Email:       cfg.Email,
-		AccountDir:  accountDir,
-		Staging:     spec.Staging,
-	})
-	if err != nil {
-		result.Err = err
-		return result
+	// Reuse an existing certificate when it already covers exactly the
+	// requested domains and was obtained the same way. This keeps manifest
+	// updates that only change the upstream from burning ACME rate limits.
+	var certPEM, keyPEM []byte
+	var certURL string
+	reused := false
+	if c, k, u, ok := reusableCertificate(cfg, spec, certPath, keyPath); ok {
+		certPEM, keyPEM, certURL, reused = c, k, u, true
+		fmt.Printf("   [%s] reusing existing certificate...\n", spec.Domain)
+	} else {
+		fmt.Printf("   [%s] requesting certificate...\n", spec.Domain)
+		resource, err := acme.ObtainCertificate(acme.IssueRequest{
+			Domains:     append([]string{spec.Domain}, spec.SANs...),
+			DNSProvider: spec.DNSProvider,
+			WebrootDir:  cfg.WebrootDir,
+			Email:       cfg.Email,
+			AccountDir:  accountDir,
+			Staging:     spec.Staging,
+		})
+		if err != nil {
+			result.Err = err
+			return result
+		}
+		certPEM, keyPEM, certURL = resource.Certificate, resource.PrivateKey, resource.CertURL
 	}
 
-	// 2. Install certificate and key.
-	if err := sysutil.WritePrivilegedFile(keyPath, resource.PrivateKey, 0600); err != nil {
-		result.Err = fmt.Errorf("cannot write private key: %w", err)
-		return result
+	// Snapshot everything this call may change so any failure restores the
+	// site to its previous working state.
+	backups := []fileBackup{
+		snapshotFile(keyPath, 0600),
+		snapshotFile(certPath, 0644),
+		snapshotFile(metaPath, 0644),
+		snapshotFile(confPath, 0644),
 	}
-	if err := sysutil.WritePrivilegedFile(certPath, resource.Certificate, 0644); err != nil {
-		result.Err = fmt.Errorf("cannot write certificate: %w", err)
-		return result
-	}
+	rollback := func() { restoreFiles(backups) }
 
-	// 3. Persist issuance metadata (used by unattended renewal).
-	meta := &acme.CertMeta{
-		Domain:      spec.Domain,
-		SANs:        spec.SANs,
-		DNSProvider: spec.DNSProvider,
-		Staging:     spec.Staging,
-		IssuedAt:    time.Now().UTC(),
-		CertURL:     resource.CertURL,
-	}
-	if err := acme.SaveCertMeta(cfg.CertDir, meta); err != nil {
-		result.Err = fmt.Errorf("cannot write certificate metadata: %w", err)
-		return result
+	if !reused {
+		// 2. Install certificate and key (atomic writes).
+		if err := sysutil.WritePrivilegedFile(keyPath, keyPEM, 0600); err != nil {
+			rollback()
+			result.Err = fmt.Errorf("cannot write private key: %w", err)
+			return result
+		}
+		if err := sysutil.WritePrivilegedFile(certPath, certPEM, 0644); err != nil {
+			rollback()
+			result.Err = fmt.Errorf("cannot write certificate: %w", err)
+			return result
+		}
+
+		// 3. Persist issuance metadata (used by unattended renewal).
+		meta := &acme.CertMeta{
+			Domain:      spec.Domain,
+			SANs:        spec.SANs,
+			DNSProvider: spec.DNSProvider,
+			Staging:     spec.Staging,
+			IssuedAt:    time.Now().UTC(),
+			CertURL:     certURL,
+		}
+		if err := acme.SaveCertMeta(cfg.CertDir, meta); err != nil {
+			rollback()
+			result.Err = fmt.Errorf("cannot write certificate metadata: %w", err)
+			return result
+		}
 	}
 
 	// 4. Render the nginx reverse proxy configuration.
+	ipv6 := nginx.IPv6Available()
 	configData := nginx.NginxConfig{
 		FullDomain:  spec.Domain,
+		ServerNames: serverNames(spec),
 		CertPath:    certPath,
 		KeyPath:     keyPath,
 		UpstreamURL: spec.Upstream,
 		WebrootDir:  cfg.WebrootDir,
-		ListenSSL:   nginx.SSLListenDirective(),
+		ListenSSL:   nginx.SSLListenDirectiveFor(ipv6),
+		IPv6:        ipv6,
 	}
 	if err := nginx.RenderToFile("nginx", nginx.NginxTemplate, confPath, configData); err != nil {
+		rollback()
 		result.Err = fmt.Errorf("cannot write nginx configuration: %w", err)
 		return result
 	}
@@ -159,10 +191,12 @@ func ProvisionSite(cfg *config.Config, spec SiteSpec, accountDir string) Provisi
 	// 5. Validate the nginx configuration before it is reloaded.
 	nginxBin, err := sysutil.FindNginx()
 	if err != nil {
+		rollback()
 		result.Err = err
 		return result
 	}
 	if out, err := sysutil.RunPrivilegedOutput(nginxBin, "-t"); err != nil {
+		rollback()
 		result.Err = fmt.Errorf("nginx config test failed: %v\n%s", err, out)
 		return result
 	}
@@ -172,10 +206,98 @@ func ProvisionSite(cfg *config.Config, spec SiteSpec, accountDir string) Provisi
 	} else {
 		result.Action = "created"
 	}
-	if expiry, err := acme.CertPEMExpiry(resource.Certificate); err == nil {
+	if expiry, err := acme.CertPEMExpiry(certPEM); err == nil {
 		result.Expiry = expiry.UTC().Format("2006-01-02")
 	}
 	return result
+}
+
+// serverNames returns the primary domain followed by its SANs, deduplicated.
+func serverNames(spec SiteSpec) string {
+	seen := map[string]bool{}
+	names := []string{}
+	for _, name := range append([]string{spec.Domain}, spec.SANs...) {
+		if name == "" || seen[name] {
+			continue
+		}
+		seen[name] = true
+		names = append(names, name)
+	}
+	return strings.Join(names, " ")
+}
+
+// reusableCertificate reports whether the installed certificate already
+// matches spec and is still valid.
+func reusableCertificate(cfg *config.Config, spec SiteSpec, certPath, keyPath string) (certPEM, keyPEM []byte, certURL string, ok bool) {
+	meta := acme.LoadCertMeta(cfg.CertDir, spec.Domain)
+	if meta == nil || meta.Domain != spec.Domain {
+		return nil, nil, "", false
+	}
+	if meta.DNSProvider != spec.DNSProvider || meta.Staging != spec.Staging {
+		return nil, nil, "", false
+	}
+	if !sameDomainSet(meta.SANs, spec.SANs) {
+		return nil, nil, "", false
+	}
+	expiry, err := acme.CertNotAfter(certPath)
+	if err != nil || !expiry.After(time.Now()) {
+		return nil, nil, "", false
+	}
+	certPEM, err = sysutil.ReadFilePrivileged(certPath)
+	if err != nil || len(certPEM) == 0 {
+		return nil, nil, "", false
+	}
+	keyPEM, err = sysutil.ReadFilePrivileged(keyPath)
+	if err != nil || len(keyPEM) == 0 {
+		return nil, nil, "", false
+	}
+	return certPEM, keyPEM, meta.CertURL, true
+}
+
+// sameDomainSet compares two domain lists ignoring order.
+func sameDomainSet(a, b []string) bool {
+	as := append([]string(nil), a...)
+	bs := append([]string(nil), b...)
+	sort.Strings(as)
+	sort.Strings(bs)
+	if len(as) != len(bs) {
+		return false
+	}
+	for i := range as {
+		if as[i] != bs[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// fileBackup stores the previous contents of a file touched by provisioning.
+type fileBackup struct {
+	path    string
+	data    []byte
+	mode    os.FileMode
+	existed bool
+}
+
+func snapshotFile(path string, mode os.FileMode) fileBackup {
+	if _, err := os.Stat(path); err != nil {
+		return fileBackup{path: path, mode: mode}
+	}
+	data, err := sysutil.ReadFilePrivileged(path)
+	if err != nil {
+		return fileBackup{path: path, mode: mode}
+	}
+	return fileBackup{path: path, data: data, mode: mode, existed: true}
+}
+
+func restoreFiles(backups []fileBackup) {
+	for _, b := range backups {
+		if b.existed {
+			_ = sysutil.WritePrivilegedFile(b.path, b.data, b.mode)
+		} else {
+			_ = sysutil.RemovePrivilegedFile(b.path)
+		}
+	}
 }
 
 // PreflightHTTP01 checks that the domain can actually complete an HTTP-01

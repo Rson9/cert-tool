@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"github.com/Rson9/cert-tool/internal/sysutil"
@@ -91,6 +92,96 @@ func LoadConfig() (*Config, string) {
 	}
 
 	return cfg, confPath
+}
+
+// EnvFilePath returns the file storing DNS provider credentials for
+// unattended renewal (next to the active config file).
+func EnvFilePath() string {
+	return filepath.Join(filepath.Dir(GetConfigFile()), "env")
+}
+
+// LoadEnvFile loads KEY=value pairs from the credentials file into the
+// process environment. Existing environment variables take precedence.
+func LoadEnvFile() {
+	data, err := os.ReadFile(EnvFilePath())
+	if err != nil {
+		return
+	}
+	for key, value := range parseEnvFile(string(data)) {
+		if _, exists := os.LookupEnv(key); !exists {
+			_ = os.Setenv(key, value)
+		}
+	}
+}
+
+// SaveEnvValues merges non-empty KEY=value pairs into the credentials file
+// with mode 0600.
+func SaveEnvValues(values map[string]string) error {
+	path := EnvFilePath()
+	merged := map[string]string{}
+	if data, err := os.ReadFile(path); err == nil {
+		merged = parseEnvFile(string(data))
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	for key, value := range values {
+		if value != "" {
+			merged[key] = value
+		}
+	}
+	if len(merged) == 0 {
+		return nil
+	}
+
+	keys := make([]string, 0, len(merged))
+	for key := range merged {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	var b strings.Builder
+	b.WriteString("# Managed by cert-tool. DNS provider credentials for unattended renewal.\n")
+	for _, key := range keys {
+		b.WriteString(key)
+		b.WriteString("=")
+		b.WriteString(quoteEnvValue(merged[key]))
+		b.WriteString("\n")
+	}
+	return sysutil.WritePrivilegedFile(path, []byte(b.String()), 0600)
+}
+
+func parseEnvFile(content string) map[string]string {
+	values := map[string]string{}
+	for _, line := range strings.Split(content, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		line = strings.TrimPrefix(line, "export ")
+		key, value, ok := strings.Cut(line, "=")
+		if !ok {
+			continue
+		}
+		key = strings.TrimSpace(key)
+		if key == "" {
+			continue
+		}
+		values[key] = unquoteEnvValue(strings.TrimSpace(value))
+	}
+	return values
+}
+
+func unquoteEnvValue(value string) string {
+	if len(value) >= 2 && value[0] == '\'' && value[len(value)-1] == '\'' {
+		return strings.ReplaceAll(value[1:len(value)-1], `'\''`, `'`)
+	}
+	if len(value) >= 2 && value[0] == '"' && value[len(value)-1] == '"' {
+		return value[1 : len(value)-1]
+	}
+	return value
+}
+
+func quoteEnvValue(value string) string {
+	return "'" + strings.ReplaceAll(value, `'`, `'\''`) + "'"
 }
 
 // SaveConfig persists the configuration with safe permissions.

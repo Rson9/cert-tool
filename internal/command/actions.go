@@ -62,7 +62,7 @@ func ensureSharedConfigs(cfg *config.Config) error {
 	// default_server only when nothing else does — never hijack an existing
 	// setup (a duplicate default_server prevents nginx from starting).
 	challengeConfPath := filepath.Join(cfg.NginxConfDir, config.ChallengeConfName)
-	challengeData := nginx.ChallengeConfig{WebrootDir: cfg.WebrootDir, DefaultServer: " default_server"}
+	challengeData := nginx.ChallengeConfig{WebrootDir: cfg.WebrootDir, DefaultServer: " default_server", IPv6: nginx.IPv6Available()}
 	if dump, err := nginx.ConfigDump(); err == nil {
 		if nginx.HasDefaultServerOnPort80(dump, challengeConfPath) {
 			challengeData.DefaultServer = ""

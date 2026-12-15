@@ -119,7 +119,7 @@ func buildUninstallPlan(cfg *config.Config, state *state.InstallState, keepSites
 	}
 
 	// 4. Tool-owned files and directories (only those that actually exist).
-	for _, path := range []string{renewalCronPath, renewalLogPath, config.GlobalConfigPath} {
+	for _, path := range []string{renewalCronPath, renewalLogPath, config.GlobalConfigPath, config.EnvFilePath()} {
 		addIfExists(&plan.removePaths, path)
 	}
 	for _, dir := range state.DirsCreated {

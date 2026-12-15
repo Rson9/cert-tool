@@ -102,9 +102,17 @@ type applyPlan struct {
 	Delete    []string // domains managed by cert-tool but absent from the manifest
 }
 
+// managedSite describes the current state of one tool-managed site.
+type managedSite struct {
+	Upstream    string
+	SANs        []string
+	DNSProvider string
+	Staging     bool
+}
+
 // currentManagedSites scans nginx configs created by this tool and returns
-// domain → upstream.
-func currentManagedSites(cfg *config.Config) (map[string]string, error) {
+// domain → current site state.
+func currentManagedSites(cfg *config.Config) (map[string]managedSite, error) {
 	entries, err := os.ReadDir(cfg.NginxConfDir)
 	if err != nil {
 		return nil, err
@@ -112,7 +120,7 @@ func currentManagedSites(cfg *config.Config) (map[string]string, error) {
 
 	serverNameRegex := regexp.MustCompile(`server_name\s+([^;]+);`)
 	proxyPassRegex := regexp.MustCompile(`proxy_pass\s+([^;]+);`)
-	sites := map[string]string{}
+	sites := map[string]managedSite{}
 
 	for _, entry := range entries {
 		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".conf") {
@@ -133,10 +141,19 @@ func currentManagedSites(cfg *config.Config) (map[string]string, error) {
 		}
 
 		domain := ""
+		var sans []string
 		if m := serverNameRegex.FindStringSubmatch(content); len(m) > 1 {
 			names := strings.Fields(strings.TrimSpace(m[1]))
-			if len(names) > 0 {
-				domain = strings.ToLower(names[0])
+			for _, name := range names {
+				name = strings.ToLower(name)
+				if name == "" || name == "_" {
+					continue
+				}
+				if domain == "" {
+					domain = name
+				} else {
+					sans = append(sans, name)
+				}
 			}
 		}
 		if domain == "" {
@@ -147,9 +164,42 @@ func currentManagedSites(cfg *config.Config) (map[string]string, error) {
 		if m := proxyPassRegex.FindStringSubmatch(content); len(m) > 1 {
 			upstream = strings.TrimSpace(m[1])
 		}
-		sites[domain] = upstream
+		state := managedSite{Upstream: upstream, SANs: sans}
+		if meta := acme.LoadCertMeta(cfg.CertDir, domain); meta != nil {
+			state.DNSProvider = meta.DNSProvider
+			state.Staging = meta.Staging
+		}
+		sites[domain] = state
 	}
 	return sites, nil
+}
+
+// sameDomainList compares domain lists ignoring order.
+func sameDomainList(a, b []string) bool {
+	as := append([]string(nil), a...)
+	bs := append([]string(nil), b...)
+	sort.Strings(as)
+	sort.Strings(bs)
+	if len(as) != len(bs) {
+		return false
+	}
+	for i := range as {
+		if as[i] != bs[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// managedSiteMatches reports whether current already satisfies spec.
+func managedSiteMatches(spec site.SiteSpec, current managedSite) bool {
+	if current.Upstream != spec.Upstream {
+		return false
+	}
+	if current.DNSProvider != spec.DNSProvider || current.Staging != spec.Staging {
+		return false
+	}
+	return sameDomainList(current.SANs, spec.SANs)
 }
 
 // buildPlan diffs the desired state against the current state.
@@ -164,11 +214,11 @@ func buildPlan(cfg *config.Config, manifest *Manifest) (*applyPlan, error) {
 
 	for _, spec := range manifest.Sites {
 		desired[spec.Domain] = true
-		currentUpstream, exists := current[spec.Domain]
+		state, exists := current[spec.Domain]
 		switch {
 		case !exists:
 			plan.Create = append(plan.Create, spec)
-		case currentUpstream != spec.Upstream:
+		case !managedSiteMatches(spec, state):
 			plan.Update = append(plan.Update, spec)
 		default:
 			plan.Unchanged = append(plan.Unchanged, spec)

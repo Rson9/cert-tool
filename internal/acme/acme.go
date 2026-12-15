@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"net/http"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/Rson9/cert-tool/internal/buildinfo"
@@ -78,6 +79,9 @@ func ObtainCertificate(req IssueRequest) (*certificate.Resource, error) {
 		if err != nil {
 			return nil, err
 		}
+		// Persist the credentials used for this provider so the daily cron
+		// renewal can authenticate without the original shell environment.
+		_ = SaveProviderCredentials(req.DNSProvider)
 		if err := client.Challenge.SetDNS01Provider(provider); err != nil {
 			return nil, fmt.Errorf("cannot use DNS provider %q: %w", req.DNSProvider, err)
 		}
@@ -107,7 +111,15 @@ func ObtainCertificate(req IssueRequest) (*certificate.Resource, error) {
 // requires a JWS with an embedded JWK, which makes every retry fail with:
 //
 //	400 malformed :: Unable to validate JWS :: No embedded JWK in JWS header
+var accountMu sync.Mutex
+
 func ensureACMEAccount(req IssueRequest) (*lego.Client, *acmeUser, error) {
+	// Serialize account loading/registration: concurrent first-time issuance
+	// (cert apply workers) would otherwise register multiple accounts and
+	// race on account.json.
+	accountMu.Lock()
+	defer accountMu.Unlock()
+
 	user, err := loadACMEUser(req.AccountDir, req.Email)
 	if err != nil {
 		return nil, nil, err
