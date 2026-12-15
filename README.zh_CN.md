@@ -3,19 +3,23 @@
 > 一条命令完成 HTTPS 证书申请与生产级 Nginx 反向代理配置：自动续期、泛域名证书、声明式管理。
 
 [![CI](https://github.com/Rson9/cert-tool/actions/workflows/ci.yml/badge.svg)](https://github.com/Rson9/cert-tool/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/Rson9/cert-tool)](https://github.com/Rson9/cert-tool/releases)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Release](https://img.shields.io/github/v/release/Rson9/cert-tool?style=flat-square)](https://github.com/Rson9/cert-tool/releases)
+[![License](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](LICENSE)
+[![Go](https://img.shields.io/badge/Go-1.25+-00ADD8?style=flat-square&logo=go&logoColor=white)](https://go.dev/)
+[![Last Commit](https://img.shields.io/github/last-commit/Rson9/cert-tool?style=flat-square&logo=github)](https://github.com/Rson9/cert-tool/commits/main)
+[![Stars](https://img.shields.io/github/stars/Rson9/cert-tool?style=flat-square&logo=github)](https://github.com/Rson9/cert-tool/stargazers)
+[![Forks](https://img.shields.io/github/forks/Rson9/cert-tool?style=flat-square&logo=github)](https://github.com/Rson9/cert-tool/forks)
 
-[English](README.md) | **简体中文**
+**简体中文** | [English](README.md)
 
+<p align="center"><img src="docs/banner.png" alt="cert-tool banner" width="800"></p>
 <p align="center"><img src="docs/demo.gif" alt="演示：安装 → 加站点 → 验证 → 泛域名与声明式 apply → 无侵入卸载" width="800"></p>
-<p align="center"><sub>安装 · 初始化 · 一条命令开通 HTTPS · 泛域名 + 声明式 apply · 无侵入卸载（约 1 分钟）</sub></p>
+
+## 概述
 
 `cert` 是一个单文件 CLI 工具，面向 Linux 服务器（VPS、家庭实验室、自建服务等场景）。它**内置 ACME 客户端**，把整套 HTTPS 工作流自动化：[Let's Encrypt](https://letsencrypt.org) 证书申请（HTTP-01 与 DNS-01）、Nginx 反向代理生成、WebSocket 支持、无人值守续期，以及声明式、幂等的站点管理。
 
----
-
-## ✨ 核心特性
+## 功能特性
 
 - **内置 ACME 客户端** —— 无需安装任何外部依赖。基于 [lego](https://github.com/go-acme/lego) 实现，ACME 账户密钥与证书全部落在本地磁盘，其余全自动。
 - **HTTP-01 与 DNS-01 双挑战模式** —— HTTP-01 使用共享 Webroot，全程不影响运行中的站点；DNS-01 支持**泛域名证书**（`*.example.com`），原生集成 Cloudflare、阿里云、DNSPod、腾讯云、DuckDNS、Route 53，并内置引导式 `manual` 模式适配任意 DNS 服务商。
@@ -25,16 +29,20 @@
 - **全发行版自适应** —— 自动识别 `apt` / `dnf` / `yum` / `apk` / `pacman`，支持 `systemd` 与 `OpenRC`。
 - **安全设计** —— 所有输入在进入文件系统、Nginx 配置或 shell 前严格校验；只修改带托管标记的文件；私钥权限 `600`。
 - **智能诊断** —— `cert list` 展示反代上游与证书到期倒计时；`cert test` 一键验证 Nginx 语法、公网 HTTPS 与后端服务。
+## 技术栈
 
-## 📋 前置条件
+- Go 1.25+
+- [lego](https://github.com/go-acme/lego) 实现 ACME 客户端
+- Nginx、cron、systemd / OpenRC
+
+## 环境要求
 
 - 一台具有公网 IP 的 Linux 服务器（macOS 二进制仅用于开发调试）。
 - HTTP-01：域名 DNS **A/AAAA 记录指向该服务器**，且 **80、443 端口**可从公网访问。
 - DNS-01 / 泛域名：受支持 DNS 服务商的 API 凭证（或使用 `manual` 模式交互完成）。
 - root 或 `sudo` 权限（系统管理命令会自动通过 `sudo` 重新执行，每次运行只需授权一次）。
 - 依赖软件（由 `cert init` 自动安装）：`nginx`、`curl`、`openssl`、`cron`。
-
-## 🚀 安装
+## 安装
 
 ### 一行命令安装（推荐）
 
@@ -70,22 +78,7 @@ make build          # 或 make release 构建全部平台到 dist/
 sudo make install
 ```
 
-### 项目结构
-
-```text
-cmd/cert/            CLI 入口（命令分发与提权）
-internal/command/    子命令实现：add / apply / renew / uninstall / …
-internal/acme/       ACME 引擎（lego）与 DNS-01 provider
-internal/site/       站点签发流程与证书路径
-internal/nginx/      nginx 模板、校验与 `nginx -T` 解析
-internal/config/     全局配置
-internal/state/      uninstall 使用的安装快照
-internal/sysutil/    提权文件/进程、服务、包管理
-internal/ui/         终端配色
-internal/buildinfo/  构建时版本号（通过 -ldflags 注入）
-```
-
-## 🏁 快速上手
+## 快速开始
 
 只需两条命令：
 
@@ -122,8 +115,7 @@ EOF
 
 sudo cert apply -f cert-tool.yml
 ```
-
-## 📖 使用说明
+## 使用说明
 
 ### 命令式：添加与移除站点
 
@@ -209,8 +201,7 @@ cert config path                       # 打印配置文件路径
 ```
 
 配置文件位于 `/etc/cert-tool/config.json`（非 root 使用 `~/.config/cert-tool/config.json`，可用环境变量 `CERT_CONFIG` 覆盖）。
-
-## 🌐 泛域名证书与 DNS-01（可选）
+## 泛域名证书与 DNS-01
 
 泛域名证书只能通过 DNS-01 签发。选择一个服务商（`cert dns` 查看完整列表）并导出对应凭证：
 
@@ -230,8 +221,7 @@ sudo --preserve-env=CLOUDFLARE_DNS_API_TOKEN cert add '*.example.com' --dns clou
 | `manual` | 无需凭证 —— 打印 TXT 记录并等待确认（交互式） |
 
 > `manual` 模式适配**任意** DNS 服务商，但需要交互操作，只适合首次签发；无人值守续期请改用带 API 的服务商，或手动执行 `cert renew --force`。
-
-## ⚙️ 工作原理（想了解内部机制时再看）
+## 工作原理
 
 1. **ACME 账户** —— 首次签发时在 `/etc/cert-tool/account/account.key` 生成 ECDSA 账户密钥并注册到 Let's Encrypt。**该密钥即你的账户，请务必备份。**
 2. **挑战验证** —— HTTP-01 通过共享 Nginx 端点（`00-acme-challenge.conf`）从 `/var/www/cert-challenge` 提供 `/.well-known/acme-challenge/`，全程不需要占用额外端口、不影响现有站点；DNS-01 通过服务商 API 创建 TXT 记录（泛域名必需）。
@@ -254,8 +244,7 @@ sudo --preserve-env=CLOUDFLARE_DNS_API_TOKEN cert add '*.example.com' --dns clou
 | `/etc/cron.d/cert-tool` | 每日续期任务 |
 
 > 与 80 端口冲突的发行版默认站点会被**移走备份，绝不会删除**（`default.conf` → `default.conf.bak`，`sites-enabled/default` → `sites-enabled/default.disabled-by-cert-tool`）。
-
-## 🤝 与已有 Nginx 共存
+## 与现有 Nginx 共存
 
 本工具**与你的 Nginx 共存，绝不接管**。你自己的 server 块、模块、全局配置永远不会被改写；工具只添加自己的文件（带 `# Managed by cert-tool` 标记），卸载时也只删这些文件。
 
@@ -270,8 +259,7 @@ sudo --preserve-env=CLOUDFLARE_DNS_API_TOKEN cert add '*.example.com' --dns clou
 | 发行版默认欢迎页占 80 端口 | 挪走备份，**卸载时还原** |
 
 一个需要知道的点：如果某个域名的流量已经由外来 server 块处理，这张证书只能用 DNS-01（`--dns <provider>`）申请 —— 因为 HTTP-01 验证请求会被那个块响应，这是 HTTP-01 协议本身的特性，不是工具的限制。
-
-## 🧹 卸载 —— 完整还原到安装前的状态
+## 卸载
 
 ```bash
 # 一行命令卸载（二进制丢失时会自动下载对应版本来执行卸载逻辑）
@@ -300,8 +288,39 @@ sudo cert uninstall              # 确认执行
 - `--dry-run` —— 只展示计划，不做任何修改
 
 计划之外的东西绝不触碰：你自己的 Nginx 配置、文件、软件包都保持原样。
+## 项目结构
 
-## ❓ 常见问题与排障
+```text
+cmd/cert/            CLI 入口（命令分发与提权）
+internal/command/    子命令实现：add / apply / renew / uninstall / …
+internal/acme/       ACME 引擎（lego）与 DNS-01 provider
+internal/site/       站点签发流程与证书路径
+internal/nginx/      nginx 模板、校验与 `nginx -T` 解析
+internal/config/     全局配置
+internal/state/      uninstall 使用的安装快照
+internal/sysutil/    提权文件/进程、服务、包管理
+internal/ui/         终端配色
+internal/buildinfo/  构建时版本号（通过 -ldflags 注入）
+```
+## 开发
+
+```bash
+make build      # 构建当前平台
+make test       # go test ./...
+make vet        # go vet ./...
+make fmt        # go fmt ./...
+make release    # 交叉编译全部发布产物到 dist/
+```
+
+## 安全说明
+
+- 系统管理命令统一通过 `sudo` 重新执行，权限处理集中、可审计。
+- 域名与上游地址输入都会严格校验，杜绝进入文件系统、Nginx 配置或 shell 的注入风险。
+- 生成文件权限：Nginx 配置 `644`、私钥 `600`、账户密钥 `600`。
+- `apply` 绝不会触碰缺少 `# Managed by cert-tool` 标记的 Nginx 配置。
+- `uninstall` 只逆向恢复安装时记录的改动，执行前会展示完整计划。
+- `install.sh` 在发布方提供 `checksums.txt` 时会校验下载二进制的 SHA-256。
+## 故障排查
 
 **`cert add` 提示 "certificate issuance failed"**
 - HTTP-01：域名 DNS A 记录必须解析到本服务器（`dig +short api.example.com`），80 端口可从公网访问，且 CDN 代理（如 Cloudflare 橙色云）需暂时关闭。
@@ -325,36 +344,7 @@ tail /var/log/cert-tool-renew.log
 
 **Nginx 提示 `listen ... http2` 警告。** 工具会自动检测 Nginx 版本：≥ 1.25.1 使用 `http2 on;`，旧版本使用传统写法。
 
-**如何彻底移除这个工具？** 见上文[卸载](#-卸载--完整还原到安装前的状态)章节：`sudo cert uninstall` 会把服务器完整还原到安装前的状态。
+**如何彻底移除这个工具？** 见上文[卸载](#卸载)章节：`sudo cert uninstall` 会把服务器完整还原到安装前的状态。
+## 许可证
 
-## 🔐 安全说明
-
-- 系统管理命令统一通过 `sudo` 重新执行，权限处理集中、可审计。
-- 域名与上游地址输入都会严格校验，杜绝进入文件系统、Nginx 配置或 shell 的注入风险。
-- 生成文件权限：Nginx 配置 `644`、私钥 `600`、账户密钥 `600`。
-- `apply` 绝不会触碰缺少 `# Managed by cert-tool` 标记的 Nginx 配置。
-- `uninstall` 只逆向恢复安装时记录的改动，执行前会展示完整计划。
-- `install.sh` 在发布方提供 `checksums.txt` 时会校验下载二进制的 SHA-256。
-
-## 🤝 参与贡献
-
-欢迎提交 Issue 与 Pull Request！
-
-```bash
-git clone https://github.com/Rson9/cert-tool.git
-cd cert-tool
-make vet && make test
-make release   # 确认全部发布二进制可正常构建
-```
-
-修改行为时请同步更新命令行输出与中英文文档。
-
-## 📄 许可证
-
-[MIT](LICENSE)
-
-## 🙏 致谢
-
-- [lego](https://github.com/go-acme/lego) —— 完成核心工作的 ACME 客户端库。
-- [Let's Encrypt](https://letsencrypt.org) —— 让所有人都能用上免费证书。
-- [Nginx](https://nginx.org/) —— 本工具所配置的 Web 服务器。
+本项目基于 [MIT License](LICENSE) 开源。
