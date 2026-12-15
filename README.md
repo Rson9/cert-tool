@@ -3,30 +3,41 @@
 > One command to issue HTTPS certificates and generate production-ready Nginx reverse proxies — with automatic renewal, wildcard support and declarative management.
 
 [![CI](https://github.com/Rson9/cert-tool/actions/workflows/ci.yml/badge.svg)](https://github.com/Rson9/cert-tool/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/Rson9/cert-tool)](https://github.com/Rson9/cert-tool/releases)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Release](https://img.shields.io/github/v/release/Rson9/cert-tool?style=flat-square)](https://github.com/Rson9/cert-tool/releases)
+[![License](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](LICENSE)
+[![Go](https://img.shields.io/badge/Go-1.25+-00ADD8?style=flat-square&logo=go&logoColor=white)](https://go.dev/)
+[![Last Commit](https://img.shields.io/github/last-commit/Rson9/cert-tool?style=flat-square&logo=github)](https://github.com/Rson9/cert-tool/commits/main)
+[![Stars](https://img.shields.io/github/stars/Rson9/cert-tool?style=flat-square&logo=github)](https://github.com/Rson9/cert-tool/stargazers)
+[![Forks](https://img.shields.io/github/forks/Rson9/cert-tool?style=flat-square&logo=github)](https://github.com/Rson9/cert-tool/forks)
+
 
 **English** | [简体中文](README.zh_CN.md)
 
+<p align="center"><img src="docs/banner.png" alt="cert-tool banner" width="800"></p>
 <p align="center"><img src="docs/demo.gif" alt="Demo: install → add site → verify → wildcard & declarative apply → clean uninstall" width="800"></p>
-<p align="center"><sub>install · init · one-command HTTPS · wildcard + declarative apply · clean uninstall (~1 min)</sub></p>
+
+## Overview
 
 `cert` is a single-binary CLI for Linux servers (VPS, home labs, self-hosted services). It automates the whole HTTPS workflow with a **built-in ACME client**: certificate issuance via [Let's Encrypt](https://letsencrypt.org) (HTTP-01 and DNS-01), Nginx reverse proxy generation, WebSocket support, unattended renewal and declarative, idempotent site management.
 
----
+## Features
 
-## ✨ Features
-
-- **Built-in ACME client** — no external dependencies to install. Powered by [lego](https://github.com/go-acme/lego); the ACME account key and certificates are managed on disk, everything else is automatic.
-- **HTTP-01 and DNS-01 challenges** — HTTP-01 through a shared webroot that never disturbs running sites; DNS-01 for **wildcard certificates** (`*.example.com`) with first-class support for Cloudflare, AliDNS, DNSPod, Tencent Cloud, DuckDNS, Route 53 — and a guided `manual` mode that works with any DNS host.
+- **Built-in ACME client** — no external dependencies to install. Powered by [lego](https://github.com/go-acme/lego); the ACME account key and certificates are managed on disk.
+- **HTTP-01 and DNS-01 challenges** — HTTP-01 through a shared webroot that never disturbs running sites; DNS-01 for **wildcard certificates** (`*.example.com`) with Cloudflare, AliDNS, DNSPod, Tencent Cloud, DuckDNS, Route 53 and a guided `manual` mode.
 - **Declarative management** — describe all sites in `cert-tool.yml` and run `cert apply`: concurrent provisioning, idempotent re-runs, `--dry-run` plans and safe `--prune` cleanup of managed sites only.
-- **Real auto-renewal** — a daily `cert renew` job (installed as `/etc/cron.d/cert-tool`) renews certificates 30 days before expiry and reloads Nginx. Idempotent and safe to run at any time.
-- **Production-grade Nginx config** — HTTP → HTTPS redirect, TLS 1.2/1.3, modern cipher suite, WebSocket upgrade support, sane timeouts, automatic adaptation to the installed Nginx version.
-- **Distro-agnostic** — detects `apt` / `dnf` / `yum` / `apk` / `pacman` and works with `systemd` or `OpenRC`.
-- **Safe by design** — strict validation of every input before it reaches the filesystem, the Nginx config or a shell; only files marked as managed are ever modified; private keys stored with `600`.
+- **Real auto-renewal** — a daily `cert renew` job (`/etc/cron.d/cert-tool`) renews certificates 30 days before expiry and reloads Nginx.
+- **Production-grade Nginx config** — HTTP → HTTPS redirect, TLS 1.2/1.3, modern cipher suite, WebSocket upgrade, sane timeouts and automatic adaptation to the installed Nginx version.
+- **Distro-agnostic** — detects `apt` / `dnf` / `yum` / `apk` / `pacman`, works with `systemd` or `OpenRC`.
+- **Safe by design** — strict input validation, only files marked as managed are modified, private keys stored with `600`.
 - **Diagnostics** — `cert list` shows upstreams and certificate expiry countdowns; `cert test` validates Nginx, public HTTPS and the backend service in one go.
 
-## 📋 Requirements
+## Tech Stack
+
+- Go 1.25+
+- [lego](https://github.com/go-acme/lego) for ACME
+- Nginx, cron, systemd/OpenRC
+
+## Requirements
 
 - A Linux server with a public IP (macOS binaries are provided for development/testing).
 - For HTTP-01: a domain whose DNS **A/AAAA record points to the server**, with ports **80 and 443** reachable from the internet.
@@ -34,7 +45,7 @@
 - Root or `sudo` (commands that manage the system re-run themselves through `sudo`, one prompt per run).
 - Installed automatically by `cert init`: `nginx`, `curl`, `openssl`, `cron`.
 
-## 🚀 Installation
+## Installation
 
 ### One-line install (recommended)
 
@@ -51,6 +62,7 @@ curl -fsSL https://raw.githubusercontent.com/Rson9/cert-tool/main/install.sh | s
 
 The installer detects your OS/architecture, downloads the matching release binary, verifies its SHA-256 checksum and installs it to `/usr/local/bin/cert`.
 
+> [!NOTE]
 > Using a mirror or self-hosted releases? Set `CERT_TOOL_BASE_URL=https://your.mirror/releases` (see [install.sh](install.sh) for all options).
 
 ### Manual install
@@ -70,24 +82,7 @@ make build          # or: make release  (all platforms, into dist/)
 sudo make install
 ```
 
-### Project layout
-
-```text
-cmd/cert/            CLI entry point (dispatch and privilege escalation)
-internal/command/    subcommands: add / apply / renew / uninstall / …
-internal/acme/       ACME engine (lego) and DNS-01 providers
-internal/site/       site provisioning and certificate paths
-internal/nginx/      nginx templates, validation and `nginx -T` inspection
-internal/config/     global configuration
-internal/state/      installation snapshot used by uninstall
-internal/sysutil/    privileged files/processes, services, packages
-internal/ui/         terminal styling
-internal/buildinfo/  build-time version (injected with -ldflags)
-```
-
-## 🏁 Quick start
-
-Two commands:
+## Quick Start
 
 ```bash
 # 1. Initialize the server (installs nginx, creates the shared ACME endpoint and renewal cron job)
@@ -105,25 +100,7 @@ Optionally set defaults so you can use short names and receive expiry reminders:
 sudo cert init -d example.com -e admin@example.com   # then: cert add api -p 8080
 ```
 
-Everything below (wildcards, DNS-01, declarative management) is **optional** — the two commands above are all most users need.
-
-Managing many sites? You can also describe everything declaratively:
-
-```bash
-cat > cert-tool.yml <<'EOF'
-email: admin@example.com
-base_domain: example.com
-default_port: 8080
-sites:
-  - domain: api
-  - domain: "*.example.com"
-    dns_provider: cloudflare
-EOF
-
-sudo cert apply -f cert-tool.yml
-```
-
-## 📖 Usage
+## Usage
 
 ### Imperative: add and remove sites
 
@@ -148,7 +125,7 @@ cert remove api                    # remove a site again
 | `--san <domain>` | Add a Subject Alternative Name to the certificate |
 | `--staging` | Use the Let's Encrypt staging environment (for testing) |
 
-### Declarative: `cert apply` (optional — for many sites at once)
+### Declarative: `cert apply`
 
 `cert-tool.yml` (YAML or JSON) describes the desired state of the server:
 
@@ -210,7 +187,7 @@ cert config path                       # print the config file location
 
 Configuration lives in `/etc/cert-tool/config.json` (or `~/.config/cert-tool/config.json` for non-root usage; override with `CERT_CONFIG`).
 
-## 🌐 Wildcard certificates & DNS-01 (optional)
+## Wildcard Certificates and DNS-01
 
 Wildcard certificates can only be issued via DNS-01. Pick a provider (`cert dns` for the full list) and export its credentials as environment variables:
 
@@ -229,16 +206,17 @@ sudo --preserve-env=CLOUDFLARE_DNS_API_TOKEN cert add '*.example.com' --dns clou
 | `route53` (AWS) | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` |
 | `manual` | none — prints the TXT record and waits for you (interactive) |
 
-> The `manual` provider works with *any* DNS host but is interactive, so it can only be used for initial issuance — pair it with an API-backed provider for unattended renewal, or renew manually with `cert renew --force`.
+> [!NOTE]
+> The `manual` provider works with any DNS host but is interactive, so it can only be used for initial issuance. Pair it with an API-backed provider for unattended renewal, or renew manually with `cert renew --force`.
 
-## ⚙️ How it works (for the curious)
+## How It Works
 
-1. **ACME account** — on first issuance an ECDSA account key is generated at `/etc/cert-tool/account/account.key` and registered with Let's Encrypt. This key *is* your account — back it up.
-2. **Challenge** — HTTP-01 serves `/.well-known/acme-challenge/` from `/var/www/cert-challenge` via a shared Nginx endpoint (`00-acme-challenge.conf`), so issuance never needs a free port and existing sites are undisturbed. DNS-01 creates TXT records through the provider API (required for wildcards).
+1. **ACME account** — on first issuance an ECDSA account key is generated at `/etc/cert-tool/account/account.key` and registered with Let's Encrypt. Back this key up.
+2. **Challenge** — HTTP-01 serves `/.well-known/acme-challenge/` from `/var/www/cert-challenge` via a shared Nginx endpoint (`00-acme-challenge.conf`). DNS-01 creates TXT records through the provider API.
 3. **Issuance** — the built-in ACME client (lego) runs the order and returns the certificate (ECC P-256 by default, bundled chain).
-4. **Installation** — certificate and key land in `/etc/nginx/ssl/` (key mode `600`), with a small `.meta.json` describing how the certificate was obtained (challenge type, provider, SANs) so renewal can repeat it.
-5. **Reverse proxy** — a site config is generated in `/etc/nginx/conf.d/`, validated with `nginx -t` and reloaded. The template adapts to your Nginx version (e.g. `http2 on;` for ≥ 1.25.1).
-6. **Renewal** — `/etc/cron.d/cert-tool` runs `cert renew --quiet` daily. Certificates within 30 days of expiry are re-issued (concurrently) and Nginx is reloaded once. Everything else is skipped, so the job is safe to run at any time.
+4. **Installation** — certificate and key land in `/etc/nginx/ssl/` (key mode `600`), with a `.meta.json` describing how the certificate was obtained so renewal can repeat it.
+5. **Reverse proxy** — a site config is generated in `/etc/nginx/conf.d/`, validated with `nginx -t` and reloaded. The template adapts to your Nginx version.
+6. **Renewal** — `/etc/cron.d/cert-tool` runs `cert renew --quiet` daily. Certificates within 30 days of expiry are re-issued and Nginx is reloaded once.
 
 Files written by the tool:
 
@@ -249,29 +227,26 @@ Files written by the tool:
 | `/etc/nginx/conf.d/00-cert-tool-map.conf` | Shared WebSocket `Connection` header map |
 | `/etc/nginx/ssl/<domain>.pem` / `.key` | Certificate / private key (mode `600`) |
 | `/etc/nginx/ssl/<domain>.meta.json` | Issuance metadata used by renewal |
-| `/etc/cert-tool/account/account.key` | ACME account key (**back this up**) |
+| `/etc/cert-tool/account/account.key` | ACME account key (back this up) |
 | `/etc/cert-tool/config.json` | Tool configuration |
 | `/etc/cron.d/cert-tool` | Daily renewal job |
 
-> Conflicting default sites on port 80 are **moved aside, never deleted** (`default.conf` → `default.conf.bak`, `sites-enabled/default` → `sites-enabled/default.disabled-by-cert-tool`).
+> [!WARNING]
+> Conflicting default sites on port 80 are moved aside, never deleted (`default.conf` → `default.conf.bak`, `sites-enabled/default` → `sites-enabled/default.disabled-by-cert-tool`).
 
-## 🤝 Coexisting with an existing Nginx
+## Coexisting with an Existing Nginx
 
-The tool **coexists with your Nginx — it never takes it over**. Your server blocks, modules and settings are never rewritten; the tool only adds its own files (marked `# Managed by cert-tool`) and removes exactly those on uninstall.
-
-Before provisioning, it inspects your full configuration (`nginx -T`) and adapts to it:
+The tool coexists with your Nginx — it never takes it over. Your server blocks, modules and settings are never rewritten; the tool only adds its own files (marked `# Managed by cert-tool`) and removes exactly those on uninstall.
 
 | Situation | Behaviour |
 | --- | --- |
 | Nginx already installed with your own sites | Never reinstalled or removed; only tool-owned files are added |
-| You have your own `default_server` on port 80 | The shared ACME endpoint **backs off** and skips `default_server` — a duplicate would prevent Nginx from starting |
-| Your `nginx.conf` does not include `conf.d/*.conf` | Clear error explaining what to add, instead of silently doing nothing |
-| A foreign server block already serves the domain | Refused **before** issuing (HTTP-01 would fail there): disable that block or use DNS-01 |
-| Distro default welcome page on port 80 | Moved aside (backed up) and **restored on uninstall** |
+| You have your own `default_server` on port 80 | The shared ACME endpoint backs off and skips `default_server` |
+| Your `nginx.conf` does not include `conf.d/*.conf` | Clear error explaining what to add |
+| A foreign server block already serves the domain | Refused before issuing (HTTP-01 would fail there): disable that block or use DNS-01 |
+| Distro default welcome page on port 80 | Moved aside (backed up) and restored on uninstall |
 
-One thing to know: certificates for a domain whose traffic already hits a foreign server block need DNS-01 (`--dns <provider>`), because the HTTP-01 challenge is answered by that block — this is a property of HTTP-01 itself, not of this tool.
-
-## 🧹 Uninstall — restore the pre-installation state
+## Uninstall
 
 ```bash
 # one-line uninstall (downloads a matching binary if needed)
@@ -282,7 +257,7 @@ sudo cert uninstall --dry-run    # preview the plan first
 sudo cert uninstall              # then run it
 ```
 
-Uninstall is **non-invasive by design**. The tool snapshots what installation changed (`/etc/cert-tool/state.json`) and reverses exactly that — nothing more, nothing less:
+Uninstall snaps what installation changed (`/etc/cert-tool/state.json`) and reverses exactly that:
 
 | Action | Details |
 | --- | --- |
@@ -290,71 +265,77 @@ Uninstall is **non-invasive by design**. The tool snapshots what installation ch
 | Remove | managed site configs, certificates, shared ACME endpoint and WebSocket map |
 | Remove | renewal cron job, renewal log, tool configuration and ACME account |
 | Restore | nginx is stopped / disabled again if installation started / enabled it |
-| Remove | packages that `cert init` installed **and that were absent before** |
+| Remove | packages that `cert init` installed and that were absent before |
 | Remove | the binary itself |
 
-Flags:
+Flags: `--keep-sites`, `--keep-packages`, `--dry-run`.
 
-- `--keep-sites` — keep Nginx configs and certificates, only remove the tool (renewal stops: renew manually or keep the cron job!)
-- `--keep-packages` — keep packages installed by `cert init`
-- `--dry-run` — show the plan without changing anything
+## Project Structure
 
-Anything not listed in the plan is never touched: your own Nginx configs, files and packages stay exactly as they are.
+```text
+cmd/cert/            CLI entry point (dispatch and privilege escalation)
+internal/command/    subcommands: add / apply / renew / uninstall / …
+internal/acme/       ACME engine (lego) and DNS-01 providers
+internal/site/       site provisioning and certificate paths
+internal/nginx/      nginx templates, validation and `nginx -T` inspection
+internal/config/     global configuration
+internal/state/      installation snapshot used by uninstall
+internal/sysutil/    privileged files/processes, services, packages
+internal/ui/         terminal styling
+internal/buildinfo/  build-time version (injected with -ldflags)
+```
 
-## ❓ FAQ & troubleshooting
+## Development
+
+```bash
+make build      # build for the current platform
+make test       # go test ./...
+make vet        # go vet ./...
+make fmt        # go fmt ./...
+make release    # cross-compile all release artifacts into dist/
+```
+
+## Security Notes
+
+- Commands that manage the system re-execute themselves through `sudo`, so privilege handling is centralized and auditable.
+- Domain and upstream inputs are strictly validated before touching the filesystem, Nginx config or any shell command.
+- Generated files: Nginx configs `644`, private keys `600`, account key `600`.
+- `apply` never touches Nginx configs that lack the `# Managed by cert-tool` marker.
+- `uninstall` only reverses what installation changed and shows a full plan before doing anything.
+- `install.sh` verifies SHA-256 checksums of downloaded binaries when published.
+
+## Troubleshooting
 
 **`cert add` fails with "certificate issuance failed"**
+
 - HTTP-01: the DNS A record must resolve to this server (`dig +short api.example.com`), port 80 must be reachable, and CDN proxies (e.g. Cloudflare orange cloud) must be disabled for the domain.
 - DNS-01: check the provider credentials (`cert dns` lists what each provider needs) and watch for TXT propagation delays.
-- Rate limits: Let's Encrypt allows ~50 certificates per registered domain per week. Use `--staging` while testing. See [rate limits](https://letsencrypt.org/docs/rate-limits/).
+- Rate limits: Let's Encrypt allows ~50 certificates per registered domain per week. Use `--staging` while testing.
 
-**How do I test without burning rate limits?** `cert add api --staging` issues an untrusted staging certificate. Everything works the same; re-issue without `--staging` when you're ready.
+**How do I test without burning rate limits?**
 
-**How do I upgrade the tool itself?** `sudo cert update` (or `cert update --check` to only look). It downloads the matching release binary, verifies its SHA-256 checksum, smoke-tests it and atomically replaces the running one. Certificates and renewal keep working unchanged.
+`cert add api --staging` issues an untrusted staging certificate. Re-issue without `--staging` when ready.
+
+**How do I upgrade the tool?**
+
+`sudo cert update` (or `cert update --check` to only look). It verifies the SHA-256 checksum, smoke-tests the binary and atomically replaces the running one.
 
 **How do I check that renewal works?**
+
 ```bash
 sudo cert renew --force      # force a renewal run right now
 cat /etc/cron.d/cert-tool    # the daily job
 tail /var/log/cert-tool-renew.log
 ```
 
-**Where is my certificate?** `/etc/nginx/ssl/<domain>.pem` (full chain) and `.key` (private key). Wildcards use `_wildcard` as the file name prefix.
+**Where is my certificate?**
 
-**Can I use a different CA?** The engine speaks standard ACME. Set a custom directory URL in the code (`caProduction`) or open an issue if you need a configurable CA.
+`/etc/nginx/ssl/<domain>.pem` (full chain) and `.key` (private key). Wildcards use `_wildcard` as the file name prefix.
 
-**Nginx warns about `listen ... http2`.** The tool detects your Nginx version and emits `http2 on;` for Nginx ≥ 1.25.1, legacy syntax otherwise.
+**Nginx warns about `listen ... http2`.**
 
-**How do I remove the tool completely?** See [Uninstall](#-uninstall--restore-the-pre-installation-state): `sudo cert uninstall` restores the server to its pre-installation state.
+The tool detects your Nginx version and emits `http2 on;` for Nginx ≥ 1.25.1, legacy syntax otherwise.
 
-## 🔐 Security notes
+## License
 
-- Commands that manage the system re-execute themselves through `sudo`, so privilege handling is centralized and auditable.
-- Domain and upstream inputs are strictly validated before touching the filesystem, Nginx config or any shell command.
-- Generated files: Nginx configs `644`, private keys `600`, account key `600`.
-- `apply` never touches Nginx configs that lack the `# Managed by cert-tool` marker.
-- `uninstall` only ever reverses what installation changed (recorded in an install snapshot) and shows a full plan before doing anything.
-- `install.sh` verifies SHA-256 checksums of downloaded binaries when published.
-
-## 🤝 Contributing
-
-Issues and pull requests are welcome!
-
-```bash
-git clone https://github.com/Rson9/cert-tool.git
-cd cert-tool
-make vet && make test
-make release   # verify all release binaries build
-```
-
-Please keep the CLI output and both READMEs in sync when changing behavior.
-
-## 📄 License
-
-[MIT](LICENSE)
-
-## 🙏 Acknowledgements
-
-- [lego](https://github.com/go-acme/lego) — the ACME client library doing the heavy lifting.
-- [Let's Encrypt](https://letsencrypt.org) — free certificates for everyone.
-- [Nginx](https://nginx.org/) — the web server this tool configures.
+Licensed under the [MIT License](LICENSE).
