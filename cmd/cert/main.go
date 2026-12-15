@@ -61,7 +61,14 @@ func main() {
 			fmt.Printf("%s cannot acquire lock %s: %v\n", ui.Red("Error:"), config.LockFilePath(), err)
 			os.Exit(1)
 		}
-		defer fileLock.Release()
+		defer func() {
+			if commandName == "uninstall" {
+				// Successful uninstall ends here; drop the lock file too so
+				// nothing is left behind. (On failure os.Exit skips this.)
+				_ = os.Remove(config.LockFilePath())
+			}
+			fileLock.Release()
+		}()
 	}
 
 	switch commandName {

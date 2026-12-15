@@ -145,3 +145,31 @@ func TestSSLListenDirectiveFor(t *testing.T) {
 		t.Errorf("IPv6 directive missing [::]:443 listener: %q", got)
 	}
 }
+
+func TestSiteTemplateUpstreamTLS(t *testing.T) {
+	tmpl := template.Must(template.New("site").Parse(NginxTemplate))
+	render := func(data NginxConfig) string {
+		var buf strings.Builder
+		if err := tmpl.Execute(&buf, data); err != nil {
+			t.Fatal(err)
+		}
+		return buf.String()
+	}
+	base := NginxConfig{
+		FullDomain:  "api.example.com",
+		ServerNames: "api.example.com",
+		UpstreamURL: "https://backend.internal:8443",
+		ListenSSL:   "listen 443 ssl;",
+	}
+	base.UpstreamTLS = true
+	out := render(base)
+	if !strings.Contains(out, "proxy_ssl_server_name on;") {
+		t.Errorf("HTTPS upstream must enable SNI:\n%s", out)
+	}
+	base.UpstreamTLS = false
+	base.UpstreamURL = "http://127.0.0.1:8080"
+	out = render(base)
+	if strings.Contains(out, "proxy_ssl_server_name") {
+		t.Errorf("plain HTTP upstream must not enable proxy_ssl_server_name:\n%s", out)
+	}
+}

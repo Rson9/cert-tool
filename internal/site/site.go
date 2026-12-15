@@ -105,14 +105,21 @@ func ProvisionSite(cfg *config.Config, spec SiteSpec, accountDir string) Provisi
 		existed = true
 	}
 
-	// Reuse an existing certificate when it already covers exactly the
-	// requested domains and was obtained the same way. This keeps manifest
-	// updates that only change the upstream from burning ACME rate limits.
+	// Reuse an existing wildcard certificate when it covers this site, then an
+	// existing certificate that matches this site exactly. Only when neither
+	// applies do we request a new certificate from the CA.
 	var certPEM, keyPEM []byte
 	var certURL string
-	reused := false
-	if c, k, u, ok := reusableCertificate(cfg, spec, certPath, keyPath); ok {
-		certPEM, keyPEM, certURL, reused = c, k, u, true
+	certPathForConfig, keyPathForConfig := certPath, keyPath
+	writeCertFiles := false
+	wildcardReuse := ""
+	if wildcard, wcert, wurl, ok := reusableWildcard(cfg, spec); ok {
+		wildcardReuse = wildcard
+		certPEM, certURL = wcert, wurl
+		certPathForConfig, keyPathForConfig = CertFilePaths(cfg.CertDir, wildcard)
+		fmt.Printf("   [%s] reusing wildcard certificate for %s...\n", spec.Domain, wildcard)
+	} else if c, k, u, ok := reusableCertificate(cfg, spec, certPath, keyPath); ok {
+		certPEM, keyPEM, certURL = c, k, u
 		fmt.Printf("   [%s] reusing existing certificate...\n", spec.Domain)
 	} else {
 		fmt.Printf("   [%s] requesting certificate...\n", spec.Domain)
@@ -129,6 +136,7 @@ func ProvisionSite(cfg *config.Config, spec SiteSpec, accountDir string) Provisi
 			return result
 		}
 		certPEM, keyPEM, certURL = resource.Certificate, resource.PrivateKey, resource.CertURL
+		writeCertFiles = true
 	}
 
 	// Snapshot everything this call may change so any failure restores the
@@ -141,7 +149,7 @@ func ProvisionSite(cfg *config.Config, spec SiteSpec, accountDir string) Provisi
 	}
 	rollback := func() { restoreFiles(backups) }
 
-	if !reused {
+	if writeCertFiles {
 		// 2. Install certificate and key (atomic writes).
 		if err := sysutil.WritePrivilegedFile(keyPath, keyPEM, 0600); err != nil {
 			rollback()
@@ -168,6 +176,23 @@ func ProvisionSite(cfg *config.Config, spec SiteSpec, accountDir string) Provisi
 			result.Err = fmt.Errorf("cannot write certificate metadata: %w", err)
 			return result
 		}
+	} else if wildcardReuse != "" {
+		// Record the reuse so apply sees matching settings and renewal skips
+		// this site (the wildcard certificate renews independently).
+		meta := &acme.CertMeta{
+			Domain:      spec.Domain,
+			SANs:        spec.SANs,
+			DNSProvider: spec.DNSProvider,
+			Staging:     spec.Staging,
+			IssuedAt:    time.Now().UTC(),
+			CertURL:     certURL,
+			ReusedFrom:  wildcardReuse,
+		}
+		if err := acme.SaveCertMeta(cfg.CertDir, meta); err != nil {
+			rollback()
+			result.Err = fmt.Errorf("cannot write certificate metadata: %w", err)
+			return result
+		}
 	}
 
 	// 4. Render the nginx reverse proxy configuration.
@@ -175,9 +200,10 @@ func ProvisionSite(cfg *config.Config, spec SiteSpec, accountDir string) Provisi
 	configData := nginx.NginxConfig{
 		FullDomain:  spec.Domain,
 		ServerNames: serverNames(spec),
-		CertPath:    certPath,
-		KeyPath:     keyPath,
+		CertPath:    certPathForConfig,
+		KeyPath:     keyPathForConfig,
 		UpstreamURL: spec.Upstream,
+		UpstreamTLS: strings.HasPrefix(spec.Upstream, "https://"),
 		WebrootDir:  cfg.WebrootDir,
 		ListenSSL:   nginx.SSLListenDirectiveFor(ipv6),
 		IPv6:        ipv6,
@@ -230,7 +256,7 @@ func serverNames(spec SiteSpec) string {
 // matches spec and is still valid.
 func reusableCertificate(cfg *config.Config, spec SiteSpec, certPath, keyPath string) (certPEM, keyPEM []byte, certURL string, ok bool) {
 	meta := acme.LoadCertMeta(cfg.CertDir, spec.Domain)
-	if meta == nil || meta.Domain != spec.Domain {
+	if meta == nil || meta.Domain != spec.Domain || meta.ReusedFrom != "" {
 		return nil, nil, "", false
 	}
 	if meta.DNSProvider != spec.DNSProvider || meta.Staging != spec.Staging {
@@ -252,6 +278,58 @@ func reusableCertificate(cfg *config.Config, spec SiteSpec, certPath, keyPath st
 		return nil, nil, "", false
 	}
 	return certPEM, keyPEM, meta.CertURL, true
+}
+
+// reusableWildcard finds an existing valid wildcard certificate that covers
+// spec.Domain and all of its SANs. It returns the wildcard domain, cert PEM and
+// stored cert URL.
+func reusableWildcard(cfg *config.Config, spec SiteSpec) (wildcardDomain string, certPEM []byte, certURL string, ok bool) {
+	if IsWildcard(spec.Domain) {
+		return "", nil, "", false
+	}
+	idx := strings.Index(spec.Domain, ".")
+	if idx < 0 {
+		return "", nil, "", false
+	}
+	parent := spec.Domain[idx+1:]
+	if !strings.Contains(parent, ".") {
+		return "", nil, "", false
+	}
+	wildcard := "*." + parent
+	meta := acme.LoadCertMeta(cfg.CertDir, wildcard)
+	if meta == nil || meta.Domain != wildcard || meta.ReusedFrom != "" || meta.Staging != spec.Staging {
+		return "", nil, "", false
+	}
+	for _, name := range append([]string{spec.Domain}, spec.SANs...) {
+		if !wildcardCovers(wildcard, name) {
+			return "", nil, "", false
+		}
+	}
+	certPath, keyPath := CertFilePaths(cfg.CertDir, wildcard)
+	expiry, err := acme.CertNotAfter(certPath)
+	if err != nil || !expiry.After(time.Now()) {
+		return "", nil, "", false
+	}
+	certPEM, err = sysutil.ReadFilePrivileged(certPath)
+	if err != nil || len(certPEM) == 0 {
+		return "", nil, "", false
+	}
+	keyPEM, err := sysutil.ReadFilePrivileged(keyPath)
+	if err != nil || len(keyPEM) == 0 {
+		return "", nil, "", false
+	}
+	return wildcard, certPEM, meta.CertURL, true
+}
+
+// wildcardCovers reports whether domain is matched by wildcard (one label).
+func wildcardCovers(wildcard, domain string) bool {
+	suffix := strings.TrimPrefix(strings.ToLower(wildcard), "*")
+	domain = strings.ToLower(domain)
+	if !strings.HasSuffix(domain, suffix) {
+		return false
+	}
+	prefix := strings.TrimSuffix(domain, suffix)
+	return prefix != "" && !strings.Contains(prefix, ".")
 }
 
 // sameDomainSet compares two domain lists ignoring order.
@@ -337,10 +415,22 @@ func RemoveSite(cfg *config.Config, domain string) error {
 		return fmt.Errorf("no configuration found for %s", domain)
 	}
 
+	certPath, keyPath := CertFilePaths(cfg.CertDir, domain)
+	meta := acme.LoadCertMeta(cfg.CertDir, domain)
+	// Revoke certificates this site owns at the CA (best effort: offline or
+	// already-expired certificates must not block local cleanup). Sites that
+	// reuse a wildcard certificate leave it to that certificate's owner.
+	if meta != nil && meta.ReusedFrom == "" {
+		if certPEM, err := sysutil.ReadFilePrivileged(certPath); err == nil && len(certPEM) > 0 {
+			if err := acme.RevokeCertificate(certPEM, meta.Staging, acme.DefaultAccountDir, cfg.Email); err != nil {
+				fmt.Fprintf(os.Stderr, "Warning: could not revoke certificate for %s at the CA: %v\n", domain, err)
+			}
+		}
+	}
+
 	if err := sysutil.RemovePrivilegedFile(confPath); err != nil {
 		return err
 	}
-	certPath, keyPath := CertFilePaths(cfg.CertDir, domain)
 	_ = sysutil.RemovePrivilegedFile(certPath)
 	_ = sysutil.RemovePrivilegedFile(keyPath)
 	_ = sysutil.RemovePrivilegedFile(acme.MetaPath(cfg.CertDir, domain))
