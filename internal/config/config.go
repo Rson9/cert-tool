@@ -94,6 +94,11 @@ func LoadConfig() (*Config, string) {
 	return cfg, confPath
 }
 
+// LockFilePath returns the cross-process lock file next to the active config.
+func LockFilePath() string {
+	return filepath.Join(filepath.Dir(GetConfigFile()), "cert-tool.lock")
+}
+
 // EnvFilePath returns the file storing DNS provider credentials for
 // unattended renewal (next to the active config file).
 func EnvFilePath() string {

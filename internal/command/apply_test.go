@@ -255,3 +255,19 @@ func TestCurrentManagedSitesReadsSANs(t *testing.T) {
 		t.Errorf("SANs = %v, want [www.example.com]", state.SANs)
 	}
 }
+
+func TestAppliedChangesCountsOnlyCommittedChanges(t *testing.T) {
+	plan := &applyPlan{
+		Create: []site.SiteSpec{{Domain: "new.example.com"}},
+		Update: []site.SiteSpec{{Domain: "up.example.com"}},
+	}
+	if appliedChanges(plan, 0) != 2 {
+		t.Fatalf("appliedChanges = %d, want 2", appliedChanges(plan, 0))
+	}
+	if appliedChanges(plan, 1) != 3 {
+		t.Fatalf("appliedChanges with removal = %d, want 3", appliedChanges(plan, 1))
+	}
+	if appliedChanges(&applyPlan{}, 0) != 0 {
+		t.Fatal("empty plan must report 0 changes")
+	}
+}
