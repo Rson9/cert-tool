@@ -86,6 +86,7 @@ func buildUninstallPlan(cfg *config.Config, state *state.InstallState, keepSites
 			}
 			path := filepath.Join(cfg.NginxConfDir, entry.Name())
 			isShared := entry.Name() == config.ChallengeConfName ||
+				entry.Name() == config.DefaultTLSConfName ||
 				(entry.Name() == config.MapConfName && !keepSites) // sites kept = keep the map they depend on
 			if entry.Name() == config.MapConfName && keepSites {
 				continue

@@ -126,7 +126,7 @@ func currentManagedSites(cfg *config.Config) (map[string]managedSite, error) {
 		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".conf") {
 			continue
 		}
-		if entry.Name() == config.ChallengeConfName || entry.Name() == config.MapConfName {
+		if entry.Name() == config.ChallengeConfName || entry.Name() == config.MapConfName || entry.Name() == config.DefaultTLSConfName {
 			continue
 		}
 

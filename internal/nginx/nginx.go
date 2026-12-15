@@ -164,6 +164,37 @@ map $http_upgrade $cert_tool_connection_upgrade {
 }
 `
 
+// DefaultTLSConfig holds the data used to render the shared unknown-domain
+// rejection server block on port 443.
+type DefaultTLSConfig struct {
+	IPv6 bool
+}
+
+// DefaultTLSTemplate rejects TLS handshakes for domain names that do not match
+// any configured site, so removed/unknown domains cannot fall back to another
+// site's certificate or content.
+const DefaultTLSTemplate = `# Managed by cert-tool. Rejects HTTPS requests for unknown domains.
+server {
+    listen 443 ssl default_server;
+{{if .IPv6}}    listen [::]:443 ssl default_server;
+{{end}}    ssl_reject_handshake on;
+    server_name _;
+}
+`
+
+// SSLRejectHandshakeSupported reports whether the installed nginx supports
+// ssl_reject_handshake (1.19.4+).
+func SSLRejectHandshakeSupported() bool {
+	major, minor, patch, err := nginxVersion()
+	if err != nil {
+		return false
+	}
+	if major != 1 {
+		return major > 1
+	}
+	return minor > 19 || (minor == 19 && patch >= 4)
+}
+
 // SSLListenDirective returns the TLS listen block matching the installed nginx
 // version: nginx >= 1.25.1 deprecates "listen ... http2" in favour of "http2 on;".
 func SSLListenDirective() string {
@@ -338,6 +369,12 @@ func nginxConfigSections(dump string) map[string]string {
 
 // listenIsPort80 reports whether a listen directive binds port 80.
 func listenIsPort80(arg string) bool {
+	return listenIsPort(arg, "80")
+}
+
+// listenIsPort reports whether a listen directive binds the given port. A
+// listen directive without an explicit port defaults to port 80.
+func listenIsPort(arg, port string) bool {
 	arg = strings.TrimSpace(arg)
 	if strings.HasPrefix(arg, "unix:") {
 		return false
@@ -345,23 +382,29 @@ func listenIsPort80(arg string) bool {
 	if strings.HasPrefix(arg, "[::]") {
 		rest := strings.TrimPrefix(arg, "[::]")
 		if rest == "" {
-			return true // listen [::];
+			return port == "80" // listen [::];
 		}
-		return strings.HasPrefix(rest, ":80")
+		return strings.HasPrefix(rest, ":"+port)
 	}
 	if idx := strings.LastIndex(arg, ":"); idx >= 0 {
-		return arg[idx+1:] == "80"
+		return arg[idx+1:] == port
 	}
 	if _, err := strconv.Atoi(arg); err == nil {
-		return arg == "80" // bare port number: listen 80;
+		return arg == port // bare port number: listen 443;
 	}
-	return true // bare address: listen 0.0.0.0;  → default port 80
+	return port == "80" // bare address: listen 0.0.0.0;  → default port 80
 }
 
 // HasDefaultServerOnPort80 reports whether any config file other than
 // ignoreFile already claims the port 80 default_server. Claiming it twice
 // makes nginx refuse to start, so our challenge endpoint must back off.
 func HasDefaultServerOnPort80(dump, ignoreFile string) bool {
+	return HasDefaultServerOnPort(dump, "80", ignoreFile)
+}
+
+// HasDefaultServerOnPort reports whether any config file other than ignoreFile
+// already claims the given port's default_server.
+func HasDefaultServerOnPort(dump, port, ignoreFile string) bool {
 	listenRe := regexp.MustCompile(`(?m)^\s*listen\s+([^;]+);`)
 	for path, content := range nginxConfigSections(dump) {
 		if path == ignoreFile {
@@ -372,7 +415,7 @@ func HasDefaultServerOnPort80(dump, ignoreFile string) bool {
 			if len(fields) == 0 {
 				continue
 			}
-			if !listenIsPort80(fields[0]) {
+			if !listenIsPort(fields[0], port) {
 				continue
 			}
 			for _, opt := range fields[1:] {

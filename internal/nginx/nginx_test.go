@@ -173,3 +173,33 @@ func TestSiteTemplateUpstreamTLS(t *testing.T) {
 		t.Errorf("plain HTTP upstream must not enable proxy_ssl_server_name:\n%s", out)
 	}
 }
+
+func TestDefaultTLSTemplate(t *testing.T) {
+	tmpl := template.Must(template.New("default-tls").Parse(DefaultTLSTemplate))
+	render := func(data DefaultTLSConfig) string {
+		var buf strings.Builder
+		if err := tmpl.Execute(&buf, data); err != nil {
+			t.Fatal(err)
+		}
+		return buf.String()
+	}
+
+	out := render(DefaultTLSConfig{IPv6: true})
+	for _, want := range []string{
+		"listen 443 ssl default_server;",
+		"listen [::]:443 ssl default_server;",
+		"ssl_reject_handshake on;",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("IPv6 default TLS config missing %q:\n%s", want, out)
+		}
+	}
+
+	out = render(DefaultTLSConfig{IPv6: false})
+	if strings.Contains(out, "[::]") {
+		t.Errorf("IPv4-only default TLS config must not include IPv6:\n%s", out)
+	}
+	if !strings.Contains(out, "listen 443 ssl default_server;") {
+		t.Errorf("default TLS config missing default_server listener:\n%s", out)
+	}
+}

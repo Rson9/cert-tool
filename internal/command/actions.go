@@ -72,6 +72,33 @@ func ensureSharedConfigs(cfg *config.Config) error {
 		return err
 	}
 
+	// 3b. Shared HTTPS default server: reject TLS handshakes for domains that
+	// match no site, so removed/unknown wildcard domains cannot fall back to
+	// another site's certificate/content. Only claim 443 default_server when
+	// no foreign config already uses it, and skip on nginx without
+	// ssl_reject_handshake.
+	defaultConfPath := filepath.Join(cfg.NginxConfDir, config.DefaultTLSConfName)
+	if !nginx.SSLRejectHandshakeSupported() {
+		_ = sysutil.RemovePrivilegedFile(defaultConfPath)
+	} else {
+		claimDefault := true
+		if dump, err := nginx.ConfigDump(); err == nil {
+			if nginx.HasDefaultServerOnPort(dump, "443", defaultConfPath) {
+				claimDefault = false
+			}
+		}
+		if claimDefault {
+			data := nginx.DefaultTLSConfig{IPv6: nginx.IPv6Available()}
+			if err := nginx.RenderToFile("default-tls", nginx.DefaultTLSTemplate, defaultConfPath, data); err != nil {
+				return err
+			}
+		} else {
+			// Stale file from an earlier run would now duplicate the foreign
+			// default_server; remove it.
+			_ = sysutil.RemovePrivilegedFile(defaultConfPath)
+		}
+	}
+
 	// 4. Make sure this nginx actually loads the tool's config directory —
 	// otherwise generated configs would silently never take effect.
 	if err := verifyConfDirLoaded(cfg, challengeConfPath); err != nil {
@@ -375,7 +402,7 @@ func HandleList(cfg *config.Config) {
 		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".conf") {
 			continue
 		}
-		if entry.Name() == config.ChallengeConfName || entry.Name() == config.MapConfName || entry.Name() == "default.conf" {
+		if entry.Name() == config.ChallengeConfName || entry.Name() == config.MapConfName || entry.Name() == config.DefaultTLSConfName || entry.Name() == "default.conf" {
 			continue
 		}
 
