@@ -160,3 +160,29 @@ func TestChallengeTemplateRendering(t *testing.T) {
 		t.Errorf("backed-off variant rendered wrong:\n%s", out)
 	}
 }
+
+func TestHasDefaultServerOnPort443(t *testing.T) {
+	dump := `nginx: configuration file /etc/nginx/nginx.conf test is successful
+# configuration file /etc/nginx/nginx.conf:
+http { }
+# configuration file /etc/nginx/conf.d/plain.conf:
+server {
+    listen 443 ssl;
+    server_name a.example.com;
+}
+# configuration file /etc/nginx/conf.d/custom.conf:
+server {
+    listen [::]:443 ssl default_server;
+    server_name _;
+}
+`
+	if !HasDefaultServerOnPort(dump, "443", "") {
+		t.Error("expected IPv6 443 default_server to be detected")
+	}
+	if HasDefaultServerOnPort(dump, "443", "/etc/nginx/conf.d/custom.conf") {
+		t.Error("own file must be ignored")
+	}
+	if HasDefaultServerOnPort(dump, "80", "") {
+		t.Error("443 default_server must not count as port 80")
+	}
+}

@@ -22,9 +22,10 @@ const (
 	defaultWebrootDir   = "/var/www/cert-challenge"
 	defaultPort         = 8080
 
-	GlobalConfigPath  = "/etc/cert-tool/config.json"
-	ChallengeConfName = "00-acme-challenge.conf"
-	MapConfName       = "00-cert-tool-map.conf"
+	GlobalConfigPath   = "/etc/cert-tool/config.json"
+	ChallengeConfName  = "00-acme-challenge.conf"
+	MapConfName        = "00-cert-tool-map.conf"
+	DefaultTLSConfName = "00-cert-tool-default.conf"
 )
 
 // Config holds the tool-wide settings shared by all commands.
