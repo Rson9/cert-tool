@@ -12,7 +12,6 @@
 
 **简体中文** | [English](README.md)
 
-<p align="center"><img src="docs/banner.png" alt="cert-tool banner" width="800"></p>
 <p align="center"><img src="docs/demo.gif" alt="演示：安装 → 加站点 → 验证 → 泛域名与声明式 apply → 无侵入卸载" width="800"></p>
 
 ## 概述

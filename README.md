@@ -13,7 +13,6 @@
 
 **English** | [简体中文](README.zh_CN.md)
 
-<p align="center"><img src="docs/banner.png" alt="cert-tool banner" width="800"></p>
 <p align="center"><img src="docs/demo.gif" alt="Demo: install → add site → verify → wildcard & declarative apply → clean uninstall" width="800"></p>
 
 ## Overview
