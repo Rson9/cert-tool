@@ -304,7 +304,7 @@ func HandleAdd(args []string, cfg *config.Config) {
 	fmt.Println(ui.Green("done"))
 
 	fmt.Print("4. Ensuring automatic renewal (daily cron job)... ")
-	if err := installRenewalCron(sysutil.BinaryPath()); err != nil {
+	if err := installRenewalCron(); err != nil {
 		fmt.Printf("%s %v\n", ui.Yellow("warning:"), err)
 	} else {
 		fmt.Println(ui.Green("done"))
@@ -405,6 +405,9 @@ func HandleList(cfg *config.Config) {
 		}
 
 		certPath, _ := site.CertFilePaths(cfg.CertDir, fullDomain)
+		if meta := acme.LoadCertMeta(cfg.CertDir, fullDomain); meta != nil && meta.ReusedFrom != "" {
+			certPath, _ = site.CertFilePaths(cfg.CertDir, meta.ReusedFrom)
+		}
 		if _, err := os.Stat(certPath); err == nil {
 			cmd := exec.Command("openssl", "x509", "-in", certPath, "-noout", "-enddate")
 			output, err := cmd.Output()
@@ -444,6 +447,23 @@ func certExpiry(dateStr string) *time.Time {
 // Command: cert test
 // ==========================================
 
+// firstHTTPStatus extracts the first non-empty response or HTTP status line
+// from curl output.
+func firstHTTPStatus(output []byte) string {
+	for _, line := range strings.Split(string(output), "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "HTTP/") {
+			return line
+		}
+	}
+	for _, line := range strings.Split(string(output), "\n") {
+		if line = strings.TrimSpace(line); line != "" {
+			return line
+		}
+	}
+	return "(empty response)"
+}
+
 func HandleTest(args []string, cfg *config.Config) {
 	if len(args) == 0 {
 		fmt.Println(ui.Red("Error: please provide the domain or subdomain to test"))
@@ -474,27 +494,37 @@ func HandleTest(args []string, cfg *config.Config) {
 	}
 	fmt.Println()
 
-	// 2. Public HTTPS connectivity.
+	// 2. HTTPS connectivity: local nginx via SNI (works before DNS propagates)
+	// and the public endpoint (validates DNS + certificate chain).
 	fmt.Println("2. HTTPS connectivity:")
+	localOK := false
+	if !site.IsWildcard(fullDomain) {
+		localCmd := exec.Command("curl", "-skI", "--connect-timeout", "5",
+			"--resolve", fullDomain+":443:127.0.0.1", "https://"+fullDomain)
+		localOut, localErr := localCmd.CombinedOutput()
+		if localErr != nil {
+			fmt.Printf("   %s local nginx (127.0.0.1:443, SNI %s): %v\n", ui.Red("✗"), fullDomain, localErr)
+			if len(localOut) > 0 {
+				fmt.Printf("   %s\n", strings.TrimSpace(string(localOut)))
+			}
+		} else {
+			fmt.Printf("   %s local nginx (127.0.0.1:443, SNI %s): %s\n",
+				ui.Green("✓"), fullDomain, firstHTTPStatus(localOut))
+			localOK = true
+		}
+	}
 	cmd := exec.Command("curl", "-I", "--connect-timeout", "5", "https://"+fullDomain)
 	output, err := cmd.CombinedOutput()
 	if err != nil {
-		fmt.Printf("   %s request failed: %v\n", ui.Red("✗"), err)
+		fmt.Printf("   %s public HTTPS request failed: %v\n", ui.Red("✗"), err)
 		if len(output) > 0 {
 			fmt.Printf("   %s\n", strings.TrimSpace(string(output)))
 		}
+		if localOK {
+			fmt.Printf("   %s local nginx serves HTTPS; check DNS, firewall/CDN or certificate trust for public access\n", ui.Yellow("Note:"))
+		}
 	} else {
-		found := false
-		for _, line := range strings.Split(string(output), "\n") {
-			if strings.HasPrefix(line, "HTTP/") {
-				fmt.Printf("   %s response: %s\n", ui.Green("✓"), strings.TrimSpace(line))
-				found = true
-				break
-			}
-		}
-		if !found && len(output) > 0 {
-			fmt.Printf("   %s response:\n   %s\n", ui.Green("✓"), strings.TrimSpace(string(output)))
-		}
+		fmt.Printf("   %s public HTTPS response: %s\n", ui.Green("✓"), firstHTTPStatus(output))
 	}
 	fmt.Println()
 
@@ -856,22 +886,23 @@ func HandleInit(args []string, cfg *config.Config) {
 		fmt.Println("   " + ui.Green("done"))
 	}
 
-	// 5. Install the daily renewal cron job.
-	fmt.Print("5. Installing the daily certificate renewal cron job... ")
-	if err := installRenewalCron(sysutil.BinaryPath()); err != nil {
+	// 5. Save the global configuration.
+	fmt.Print("5. Saving configuration... ")
+	_ = config.SaveConfig(cfg, config.GlobalConfigPath)
+	fmt.Println(ui.Green("done (file: " + config.GlobalConfigPath + ")"))
+
+	// 6. Install cert to the system PATH (before cron so the job points at
+	// the installed binary rather than a temporary build path).
+	fmt.Println("6. Installing cert to the system PATH...")
+	HandleInstall()
+
+	// 7. Install the daily renewal cron job.
+	fmt.Print("7. Installing the daily certificate renewal cron job... ")
+	if err := installRenewalCron(); err != nil {
 		fmt.Printf("%s %v\n", ui.Yellow("warning:"), err)
 	} else {
 		fmt.Println(ui.Green("done (" + renewalCronPath + ")"))
 	}
-
-	// 6. Save the global configuration.
-	fmt.Print("6. Saving configuration... ")
-	_ = config.SaveConfig(cfg, config.GlobalConfigPath)
-	fmt.Println(ui.Green("done (file: " + config.GlobalConfigPath + ")"))
-
-	// 7. Install cert to the system PATH.
-	fmt.Println("7. Installing cert to the system PATH...")
-	HandleInstall()
 
 	fmt.Println()
 	fmt.Println(ui.Green(ui.Bold("🎉 Server environment initialized!")))

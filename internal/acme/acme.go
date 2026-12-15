@@ -283,6 +283,24 @@ func (w *webrootProvider) Timeout() (time.Duration, time.Duration) {
 	return 60 * time.Second, 2 * time.Second
 }
 
+// RevokeCertificate asks the ACME CA to revoke the given certificate. It is
+// used on a best-effort basis when a site is removed.
+func RevokeCertificate(certPEM []byte, staging bool, accountDir, email string) error {
+	req := IssueRequest{
+		Email:      email,
+		AccountDir: accountDir,
+		Staging:    staging,
+	}
+	client, _, err := ensureACMEAccount(req)
+	if err != nil {
+		return err
+	}
+	if err := client.Certificate.Revoke(certPEM); err != nil {
+		return fmt.Errorf("ACME revocation failed: %w", err)
+	}
+	return nil
+}
+
 // ==========================================
 // Certificate metadata & inspection
 // ==========================================
@@ -296,6 +314,9 @@ type CertMeta struct {
 	Staging     bool      `json:"staging,omitempty"`
 	IssuedAt    time.Time `json:"issued_at"`
 	CertURL     string    `json:"cert_url,omitempty"`
+	// ReusedFrom is set when this site reuses a wildcard certificate instead
+	// of owning its own certificate; renewal is handled by that certificate.
+	ReusedFrom string `json:"reused_from,omitempty"`
 }
 
 func MetaPath(certDir, domain string) string {

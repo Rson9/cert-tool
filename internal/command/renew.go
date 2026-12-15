@@ -222,7 +222,7 @@ func collectRenewals(cfg *config.Config, days int, force bool) []renewalJob {
 		}
 		domain := strings.TrimSuffix(entry.Name(), ".meta.json")
 		meta := acme.LoadCertMeta(cfg.CertDir, domain)
-		if meta == nil {
+		if meta == nil || meta.ReusedFrom != "" {
 			continue
 		}
 
@@ -251,7 +251,18 @@ const renewalCronPath = "/etc/cron.d/cert-tool"
 // installRenewalCron installs a daily cron job that runs "cert renew". Using
 // /etc/cron.d (instead of editing crontabs) keeps the job visible, isolated
 // and impossible to clobber with other cron entries.
-func installRenewalCron(binaryPath string) error {
+// cronBinaryPath prefers the installed binary so the cron job keeps working
+// even when init/add was invoked from a temporary build path.
+func cronBinaryPath() string {
+	const installed = "/usr/local/bin/cert"
+	if info, err := os.Stat(installed); err == nil && !info.IsDir() {
+		return installed
+	}
+	return sysutil.BinaryPath()
+}
+
+func installRenewalCron() error {
+	binaryPath := cronBinaryPath()
 	content := fmt.Sprintf(`# Managed by cert-tool — daily certificate renewal.
 # Certificates that are not within 30 days of expiry are skipped,
 # so this job is safe to run as often as you like.

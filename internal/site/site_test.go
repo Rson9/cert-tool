@@ -112,3 +112,73 @@ func TestSiteSpecNormalize(t *testing.T) {
 		t.Error("injected upstream should be rejected")
 	}
 }
+
+func TestReusableWildcard(t *testing.T) {
+	cfg := &config.Config{CertDir: t.TempDir()}
+	wildcard := "*.example.com"
+	certPath, keyPath := CertFilePaths(cfg.CertDir, wildcard)
+	if err := os.WriteFile(certPath, testCertPEM(t, time.Now().Add(48*time.Hour)), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(keyPath, []byte("key"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := acme.SaveCertMeta(cfg.CertDir, &acme.CertMeta{
+		Domain: wildcard, IssuedAt: time.Now(), CertURL: "https://example.test/wildcard",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	spec := SiteSpec{Domain: "api.example.com"}
+	if got, _, _, ok := reusableWildcard(cfg, spec); !ok || got != wildcard {
+		t.Fatalf("reusableWildcard = (%q, %v), want (%q, true)", got, ok, wildcard)
+	}
+
+	// SANs covered by the same wildcard are fine.
+	spec.SANs = []string{"www.example.com"}
+	if _, _, _, ok := reusableWildcard(cfg, spec); !ok {
+		t.Error("wildcard should cover sibling SAN")
+	}
+
+	// A SAN outside the wildcard forces a dedicated certificate.
+	spec.SANs = []string{"www.other.com"}
+	if _, _, _, ok := reusableWildcard(cfg, spec); ok {
+		t.Error("wildcard must not be reused when a SAN is outside it")
+	}
+
+	// Deeper subdomain needs *.b.example.com, not *.example.com.
+	if _, _, _, ok := reusableWildcard(cfg, SiteSpec{Domain: "a.b.example.com"}); ok {
+		t.Error("*.example.com must not cover a.b.example.com")
+	}
+
+	// Staging mismatch or expired wildcard disables reuse.
+	spec = SiteSpec{Domain: "api.example.com", Staging: true}
+	if _, _, _, ok := reusableWildcard(cfg, spec); ok {
+		t.Error("staging mismatch must not reuse production wildcard")
+	}
+	spec.Staging = false
+	if err := os.WriteFile(certPath, testCertPEM(t, time.Now().Add(-time.Hour)), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, ok := reusableWildcard(cfg, spec); ok {
+		t.Error("expired wildcard must not be reused")
+	}
+}
+
+func TestWildcardCovers(t *testing.T) {
+	cases := []struct {
+		wildcard, domain string
+		want             bool
+	}{
+		{"*.example.com", "api.example.com", true},
+		{"*.example.com", "www.example.com", true},
+		{"*.example.com", "a.b.example.com", false},
+		{"*.example.com", "example.com", false},
+		{"*.example.com", "api.other.com", false},
+	}
+	for _, c := range cases {
+		if got := wildcardCovers(c.wildcard, c.domain); got != c.want {
+			t.Errorf("wildcardCovers(%q, %q) = %v, want %v", c.wildcard, c.domain, got, c.want)
+		}
+	}
+}
